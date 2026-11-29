@@ -172,6 +172,8 @@ class Integrated(unittest.TestCase):
                                        fault,kit=meta,location=self.location)
         def crash(phase):
             if phase=="frontend":
+                discoverable = [entry.name for entry in self.plugins.iterdir() if (entry/"plugin.json").is_file()]
+                self.assertEqual(discoverable,[m.APP])
                 raise RuntimeError("injected")
         with self.assertRaisesRegex(RuntimeError,"injected"):
             attempt(crash)

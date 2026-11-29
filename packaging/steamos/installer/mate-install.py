@@ -658,8 +658,12 @@ def activate_plugin(tx, journal, receipt, previous, kit, work, location):
         journal["plugin"] = dict(desktop=desktop, location=location, identity=identity, token=token,
                                  old=old["files"] if exists else None, new=files)
         save(tx.journal, journal)
-        pending = base/(".mate-new-" + token)
-        backup = base/(".mate-old-" + token)
+        # Loader enumerates every direct child containing plugin.json, even
+        # dot-prefixed directories. Keep both inactive copies one level deeper.
+        scratch = base/(".mate-transaction-" + token)
+        scratch.mkdir(mode=0o700)
+        sync(base)
+        pending, backup = scratch/"new", scratch/"previous"
         shutil.copytree(source, pending)
         check_plugin(pending, files)
         for path in pending.rglob("*"):
@@ -669,11 +673,14 @@ def activate_plugin(tx, journal, receipt, previous, kit, work, location):
             else:
                 sync(path)
         sync(pending)
+        sync(scratch)
         if exists:
             dest.rename(backup)
+            sync(scratch)
             sync(base)
         pending.rename(dest)
         sync(base)
+        sync(scratch)
         check_plugin(dest, files)
 
 
@@ -683,7 +690,12 @@ def reconcile_plugin(tx, j):
     require(re.fullmatch("[a-f0-9]{24}", token), "Invalid frontend transaction")
     with plugin_directory(tx.root, plan["desktop"], plan["location"]) as (base, identity):
         require(plan["identity"] == identity, "Decky plugin root replaced during transaction")
-        pending, backup, active = base/(".mate-new-" + token), base/(".mate-old-" + token), base/APP
+        scratch = base/(".mate-transaction-" + token)
+        if os.path.lexists(scratch):
+            st = scratch.lstat()
+            require(stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and not st.st_mode & 0o077
+                    and {p.name for p in scratch.iterdir()} <= {"new","previous"}, "Unowned frontend scratch directory")
+        pending, backup, active = scratch/"new", scratch/"previous", base/APP
         if j["phase"] == "committed":
             check_plugin(active, plan["new"])
             if os.path.lexists(backup):
@@ -697,6 +709,8 @@ def reconcile_plugin(tx, j):
                 if os.path.lexists(backup):
                     check_plugin(backup, plan["old"])
                     backup.rename(active)
+                    sync(base)
+                    sync(scratch)
             elif plan["old"] is not None:
                 check_plugin(active, plan["old"])
             if os.path.lexists(pending):
@@ -713,6 +727,8 @@ def reconcile_plugin(tx, j):
                             (stat.S_ISDIR(st.st_mode) if plan["new"][name][1] is None else
                              stat.S_ISREG(st.st_mode) and st.st_nlink == 1), "Unexpected staging residual")
                 shutil.rmtree(pending)
+        if scratch.exists():
+            scratch.rmdir()
         sync(base)
 
 
