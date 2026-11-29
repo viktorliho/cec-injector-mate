@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 
 from identity import checkout, product
 
@@ -107,6 +108,33 @@ def record(path, identity, distribution, role, provenance):
             "size": path.stat().st_size, "sha256": digest(path), "provenance": provenance}
 
 
+def verify_decky_identity(path, identity):
+    prefix = "cec-injector-mate/"
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            names = set(archive.namelist())
+            require(len(names) == len(entries) <= 128, "unexpected Decky ZIP inventory")
+            require(sum(entry.file_size for entry in entries) <= 4 * 1024 * 1024,
+                    "oversize Decky component")
+            for entry in entries:
+                name = entry.filename
+                require(name.startswith(prefix) and all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._+-]*", part)
+                        for part in name.split("/")) and entry.external_attr >> 16 == 0o100644,
+                        "unsafe Decky entry")
+            for name in ("dist/index.js", "main.py", "product.json", "package.json", "plugin.json"):
+                require(prefix + name in names, "missing Decky entry " + name)
+            def metadata(name):
+                return json.loads(archive.read(prefix + name), object_pairs_hook=unique)
+            require(metadata("product.json") == identity, "embedded Decky product mismatch")
+            package = metadata("package.json")
+            require(package.get("version") == identity["version"] and
+                    package.get("source_sha") == identity["source_sha"], "embedded Decky package mismatch")
+            require(metadata("plugin.json").get("flags") == [], "unexpected Decky permissions")
+    except zipfile.BadZipFile as error:
+        raise ValueError("invalid Decky ZIP") from error
+
+
 def stage_headless(build, identity):
     target = build / "components"
     target.mkdir(exist_ok=True)
@@ -161,6 +189,8 @@ def assemble(identity, catalog, inputs, output, previous):
             supplied = load(regular(inputs / (name + ".record.json")))
             expected = record(path, identity, row["id"], role, supplied["provenance"])
             require(expected == supplied and expected["size"] > 0, f"component identity or digest mismatch: {name}")
+            if role == "decky":
+                verify_decky_identity(path, identity)
             artifacts.append(expected)
     artifacts.sort(key=lambda a: a["filename"])
     evidence = load(regular(inputs / "evidence.json"))

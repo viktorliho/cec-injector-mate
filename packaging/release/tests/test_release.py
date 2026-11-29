@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from identity import product, write_header
@@ -63,6 +64,15 @@ class AssemblyTests(unittest.TestCase):
         for role, template in row["components"].items():
             path = self.inputs / template.replace("{version}", self.identity["version"])
             path.write_text("Synthetic fixture " + role)
+            if role == "decky":
+                with zipfile.ZipFile(path, "w") as archive:
+                    for name, data in {"main.py": b"# fixture", "dist/index.js": b"// fixture",
+                                       "plugin.json": canonical({"flags": []}),
+                                       "package.json": canonical(self.identity),
+                                       "product.json": canonical(self.identity)}.items():
+                        info = zipfile.ZipInfo("cec-injector-mate/" + name)
+                        info.external_attr = 0o100644 << 16
+                        archive.writestr(info, data)
             r = record(path, self.identity, row["id"], role, {"recipe": "synthetic-test", "inputs": {"fixture": 1}})
             files[path.name] = r["sha256"]
             (self.inputs / (path.name + ".record.json")).write_bytes(canonical(r))
@@ -94,6 +104,11 @@ class AssemblyTests(unittest.TestCase):
             p.write_bytes(canonical({**original, field: "wrong"}))
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "mismatch"):
                 self.build()
+
+    def test_decky_embedded_revision(self):
+        from release import verify_decky_identity
+        with self.assertRaisesRegex(ValueError, "embedded Decky product mismatch"):
+            verify_decky_identity(self.path("decky"), dict(self.identity, source_sha="f" * 40))
 
     def test_changed_archive(self):
         self.path("installer").write_bytes(b"changed")

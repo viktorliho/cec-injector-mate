@@ -410,3 +410,34 @@ jobs:
             build/first/abi.*
             build/first/exported-symbol.txt
             build/first/bundle/inventory.json
+
+  decky-build:
+    name: Decky read-only frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.1'
+      - name: Build the product component twice and verify its bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          for output in first second; do
+            python3 -B applications/decky/package_plugin.py "build/decky/$output" "${args[@]}"
+          done
+          diff -qr build/decky/{first,second}
+      - name: Test the packaged Python client and Quick Access status
+        working-directory: applications/decky
+        run: |
+          python3 -m zipfile -e ../../build/decky/first/*.zip ../../build/decky/unpacked
+          PYTHONPATH="$PWD/../../build/decky/unpacked/cec-injector-mate/py_modules:$PWD" \
+            dbus-run-session -- python3 -B -m unittest discover -s tests -v
+          corepack pnpm test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: product-input-decky
+          path: build/decky/first/
+          if-no-files-found: error

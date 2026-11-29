@@ -58,3 +58,12 @@ dependencies when they exist. Record the reviewed exact digest set, reviewer
 and decision as license-clearance evidence. Other alternatives are negotiated
 rights from the necessary holders or postponing public binaries. No source
 relicensing or public clearance is implied by the corresponding-source archive.
+
+## Decky distribution
+
+The optional SteamOS frontend embeds @decky/api (the package includes the GNU LGPL 2.1 text), includes the
+upstream template notice and ships the pure Python dbus-next client (MIT).
+The package recipe records the wheel digest and stages the license texts
+inside the ZIP. It defers optional XML imports for the Loader interpreter.
+React and Decky UI are provided by Steam and Loader. Frontend build tools
+and node_modules are excluded. See the [Decky recipe](applications/decky/README.md).
