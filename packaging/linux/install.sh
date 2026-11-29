@@ -263,10 +263,21 @@ if ! $repair_only; then
     chmod 0755 "$stage/bin/cec-injector-mate-gui"
   fi
   if test -z "$root"; then chown -R root:root "$stage"; fi
-  rm -rf -- "${root}${release}"
-  mv -- "$stage" "${root}${release}"
+  if test -e "${root}${release}" || test -L "${root}${release}"; then
+    test ! -L "${root}${release}" && diff -qr "$stage" "${root}${release}" >/dev/null || {
+      echo 'release identity already exists with conflicting content' >&2
+      exit 1
+    }
+    if ! "$gui"; then python3 -I "$source_dir/headless-payload.py" verify "${root}${release}"; fi
+    rm -rf -- "$stage"
+  else
+    mv -T -- "$stage" "${root}${release}"
+  fi
   install -d -m 0755 "${root}/opt/cec-injector-mate"
-  ln -sfn "releases/$mate_commit" "${root}/opt/cec-injector-mate/current"
+  pointer_dir=$(mktemp -d "${root}/opt/cec-injector-mate/.activate.XXXXXX")
+  ln -s "releases/$mate_commit" "$pointer_dir/current"
+  mv -Tf "$pointer_dir/current" "${root}/opt/cec-injector-mate/current"
+  rmdir "$pointer_dir"
 fi
 
 install -d -m 0755 "${root}/etc/cec-injector-mate"

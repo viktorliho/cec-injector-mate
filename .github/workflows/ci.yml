@@ -371,6 +371,19 @@ jobs:
           diff -qr build/{first,second}/components
           cmp build/{first,second}/SHA256SUMS
           cmp build/{first,second}/bundle/inventory.json
+      - name: Test Desktop Mode installation and transaction recovery
+        env:
+          MATE_TEST_COMPONENTS: build/first/components
+        run: |
+          python3 -B -m unittest discover -s packaging/steamos/installer/tests -v
+      - name: Assemble unsigned developer wizard
+        if: github.ref_type != 'tag'
+        run: python3 packaging/steamos/installer/build-development-kit.py build/first/components build/installer-development
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.ref_type != 'tag'
+        with:
+          name: steamos-installer-development-unsigned
+          path: build/installer-development
       - name: Verify in a clean runtime userspace
         run: |
           docker run --rm -v "$PWD/build/first:/out:ro" -v "$PWD/packaging/linux/tests:/tests:ro" \

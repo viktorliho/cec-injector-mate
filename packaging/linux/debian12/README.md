@@ -43,3 +43,5 @@ For M17B2 the headless build uses the locked Debian snapshot and exact package
 inventory. The unversioned filenames above remain development build outputs.
 Product assembly consumes the versioned copies and receipts in components/.
 See the [unified release contract](../../release/README.md).
+
+The [Desktop Mode installer foundation](../../steamos/installer/README.md) consumes the versioned runtime component and its signed identity.

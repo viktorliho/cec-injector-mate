@@ -19,15 +19,16 @@ test "$restarts" -lt 3 && echo "PASS restart count $restarts" || { echo "FAIL re
 
 invocation=$(systemctl show -p InvocationID --value "$service")
 logs=$(journalctl --quiet --no-pager "_SYSTEMD_INVOCATION_ID=$invocation")
-for evidence in \
-  'discovery Device count 1' \
-  'physical address available ' \
-  'DeviceSession connected' \
-  'Remote Wake authorization Authorized' \
-  'Wake configured and armed'
-do
-  printf '%s\n' "$logs" | grep -Fq "$evidence" && echo "PASS $evidence" || { echo "FAIL $evidence"; fail=1; }
-done
+runtime_policy=/etc/cec-injector-mate/runtime/config.conf
+require_log() {
+  printf '%s\n' "$logs" | grep -Fq "$1" && echo "PASS $1" || { echo "FAIL $1"; fail=1; }
+}
+require_log "DeviceSession connected device=$CEC_MATE_DEVICE_ID "
+require_log 'physical address available '
+if ! grep -Fxq 'wake_host_on_tv_source_request=false' "$runtime_policy"; then
+  require_log 'Remote Wake authorization Authorized'
+  require_log 'Wake configured and armed'
+fi
 
 device=$(find /dev/serial/by-id -maxdepth 1 -type l -name "*${CEC_MATE_SERIAL}*" -print 2>/dev/null | head -n 2)
 test "$(printf '%s\n' "$device" | sed '/^$/d' | wc -l)" -eq 1 && echo "PASS selected Device visible" || { echo "FAIL selected Device visible"; fail=1; }

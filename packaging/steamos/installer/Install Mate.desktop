@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install CEC Injector Mate
+Comment=Review and install the SteamOS runtime
+Terminal=true
+Exec=/usr/bin/python3 -I -c "import pathlib, subprocess, sys; kit = pathlib.Path(sys.argv[1]).resolve().parent; code = subprocess.call([sys.executable, '-I', str(kit / 'mate-install.py'), 'install', '--kit', str(kit)]); input('Press Enter to close'); sys.exit(code)" %k
+Icon=system-software-install
+Categories=System;
