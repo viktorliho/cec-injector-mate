@@ -62,6 +62,7 @@ class Client:
         self.changed = asyncio.Event()
         self.refresh = asyncio.Event()
         self.owner = None
+        self.stopping = False
         self.sequence = 0
         self.context = None
         self.pending = None
@@ -73,8 +74,10 @@ class Client:
         self.changed.set()
 
     async def notify(self):
-        while True:
+        while not self.stopping:
             await self.changed.wait()
+            if self.stopping:
+                return
             self.changed.clear()
             with suppress(Exception):
                 await asyncio.wait_for(self.emit("mate_status", self.state), 2)
@@ -149,7 +152,7 @@ class Client:
             self.pending["done"].set_result("unknown")
 
     def compatible(self, context):
-        return (self.bus is not None and self.owner and context and self.context == context
+        return (not self.stopping and self.bus is not None and self.owner and context and self.context == context
                 and self.state.get("context") == context and self.state["state"] == "ready")
 
     async def mutation_ready(self, context):
@@ -248,14 +251,14 @@ class Client:
         self.refresh.set()
         disconnected = asyncio.shield(bus._disconnect_future)
         try:
-            while not disconnected.done():
+            while not self.stopping and not disconnected.done():
                 wake = asyncio.create_task(self.refresh.wait())
                 try:
                     await asyncio.wait((wake, disconnected), return_when=asyncio.FIRST_COMPLETED)
                 finally:
                     wake.cancel()
                     await asyncio.gather(wake, return_exceptions=True)
-                if disconnected.done():
+                if self.stopping or disconnected.done():
                     break
                 self.refresh.clear()
                 self.fetch = asyncio.create_task(self.snapshot())
@@ -276,6 +279,8 @@ class Client:
 
     async def run(self):
         for delay in (0, 1, 3):
+            if self.stopping:
+                return
             if delay:
                 await asyncio.sleep(delay)
             try:
@@ -288,9 +293,12 @@ class Client:
                     self.bus.remove_message_handler(self.signal)
                     await close_bus(self.bus)
                     self.bus = None
-            self.publish({"state": "bus_error"})
+            if not self.stopping:
+                self.publish({"state": "bus_error"})
 
     def start(self):
+        if self.stopping:
+            return
         if not self.publisher:
             self.publisher = asyncio.create_task(self.notify())
         if not self.worker or self.worker.done():
@@ -299,6 +307,9 @@ class Client:
             self.refresh.set()
 
     async def close(self):
+        self.stopping = True
+        self.refresh.set()
+        self.changed.set()
         self.invalidate()
         tasks = [t for t in (self.worker, self.publisher) if t]
         for task in tasks:

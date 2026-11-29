@@ -146,6 +146,19 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.action(self.context,"standby_tv"))["result"],"unavailable")
         self.assertEqual(self.actions,[])
 
+    async def test_unload_with_active_notification(self):
+        entered = asyncio.Event()
+        async def slow_emit(*args):
+            entered.set()
+            await asyncio.sleep(30)
+        self.client.emit = slow_emit
+        self.client.publish(self.client.state)
+        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(self.client.close(), 1)
+        self.client.start()
+        self.assertIsNone(self.client.worker)
+        self.assertIsNone(self.client.publisher)
+
     async def test_unload_pending(self):
         self.mode = "silent"
         task = asyncio.create_task(self.client.action(self.context,"make_active_source"))
