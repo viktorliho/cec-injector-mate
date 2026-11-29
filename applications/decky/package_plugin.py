@@ -48,6 +48,16 @@ def wheel_files(cache):
 
 
 def payload(identity, cache):
+    installed = HERE / "node_modules/@decky/api"
+    corresponding = ROOT / "third_party/decky-api-1.1.3"
+    for directory in (installed, corresponding):
+        if not (directory / "src").is_dir():
+            raise ValueError("Missing Decky API corresponding source")
+    def materials(directory):
+        return {p.relative_to(directory): p.read_bytes() for p in
+                [directory / "LICENSE", directory / "package.json", *(directory / "src").rglob("*")] if p.is_file()}
+    if materials(installed) != materials(corresponding):
+        raise ValueError("Decky API corresponding source differs from locked package")
     files = wheel_files(cache)
     metadata = load(HERE / "plugin.json")
     if metadata["flags"] != [] or metadata["api_version"] != 1:

@@ -26,7 +26,7 @@ evidence.json maps distribution ID to source_sha, artifacts (exact filename-to-d
 
 **release.json v1** contains schema=1, the five product identity fields, selected distributions (complete inventory rows), artifacts (validated build records sorted by filename), evidence, and auxiliary (digests of SHA256SUMS and release-notes.md). Serialize with Python json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False) plus one LF, ASCII bytes. Inputs use strings and integers; duplicate JSON keys are rejected. The detached release.sig authenticates those exact bytes. Only listed files may be present at final verification.
 
-workflow_dispatch defaults to dry-run. A complete run uploads the unsigned assembly for review. Tag pushes and explicitly requested dispatches on a tag can enter the protected publication environment only after assembly. Review exact bytes before authorizing the offline signature for that run. The publish job verifies the trusted public key, signature, identity, checksums and asset set, uploads a draft, compares downloaded draft bytes, then publishes it. An incomplete draft is left private for operator inspection. Current releases are blocked by missing frontend/installer/guide/evidence and production trust. No keys or credentials are provisioned by the workflow.
+workflow_dispatch defaults to dry-run. A complete run uploads the unsigned assembly for review. Tag pushes and explicitly requested dispatches on a tag can enter the protected publication environment only after assembly. Review exact bytes before authorizing the offline signature for that run. The publish job verifies the trusted public key, signature, identity, checksums and asset set, uploads a draft, compares downloaded draft bytes, then publishes it. An incomplete draft is left private for operator inspection. The frontend, installer and guide have producers. Public releases still require verified acceptance evidence, licensing approval and production trust. No keys or credentials are provisioned by the workflow.
 
 ## Publisher authentication
 
@@ -61,3 +61,5 @@ bytes and records their producer identities, the Mate1 compatibility contract,
 launcher, guide and notices. The installer receipt identifies the installer
 by signed inventory digest and entry-point digest. The extracted kit belongs
 to the person who downloaded it. Removal leaves that download under their control.
+
+See [redistribution clearance](clearance.md) and the [RC signing and M17G1 preflight](rc-preflight.md).

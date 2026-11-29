@@ -26,6 +26,8 @@ NATIVE_NOTICES = {"bundle/licenses/" + n for n in
 SOURCE_FILES = {"source/mate/" + n for n in (GUIDE, ENTRY, DESKTOP, "LICENSE", "THIRD_PARTY.md",
                 "packaging/release/identity.py", "packaging/linux/debian12/build-bundle.sh",
                 "third_party/libcec/libcec-7.1.1-project-adapter-v1.patch")}
+SOURCE_FILES.update("source/mate/third_party/decky-api-1.1.3/" + name for name in
+                    ("LICENSE", "package.json", "src/index.ts", "src/types.ts", "src/types.d.ts"))
 SOURCE_FILES.update(("source/libcec/LICENSE.md","source/p8-platform/LICENSE.md"))
 
 

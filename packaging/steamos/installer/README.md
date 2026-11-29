@@ -3,6 +3,60 @@
 This development kit targets SteamOS on x86-64 PCs. SteamOS build qualification,
 hardware acceptance, license clearance and public signing are pending. The signed release inventory continues to require the complete product.
 
+## First release candidate in Desktop Mode
+
+These steps apply after an official RC is announced and the publisher verification
+workflow is available. On a historical development installation, wait for the
+approved backup and cleanup before starting this acceptance run.
+
+1. Open the project's GitHub Releases page and select the announced RC tag.
+   In its SteamOS x86-64 Downloads section choose the integrated installer
+   archive. The runtime, frontend and source are already inside.
+2. Before extracting, verify the signed release metadata using the independently
+   authenticated publisher key. Confirm the selected tag, archive filename,
+   byte count and SHA-256 against that metadata. Stop on any mismatch.
+   **First-install gate:** a fresh SteamOS image currently lacks the trusted
+   publisher key and a supported end-user verification entry point. Public RC
+   download instructions must identify the approved verification mechanism
+   before this workflow is offered. Do not run an unverified launcher.
+3. In Dolphin extract the verified archive. Open **CEC Injector Mate → Install
+   Mate.desktop**, choose **install**, check the displayed Injector and Loader
+   directory, and confirm. Use the Desktop account's normal sudo prompt for
+   system integration. Keep the extracted kit for maintenance.
+4. When the installer reports paired runtime and installed frontend, return to
+   Gaming Mode. Open Quick Access → Decky → CEC Injector Mate. Check connection,
+   API compatibility and Wake status. In Settings review the current policy,
+   apply a change and check the value after refresh. During authorized hardware
+   acceptance confirm remote navigation and one intended TV action.
+5. With no Injector choose deferred pairing and later use **finish-pairing**.
+   With no Loader confirm Mate-only installation and later use **install-frontend**
+   after Loader is available and paired Mate is running. For a stopped service
+   inspect status in Desktop Mode. For interrupted installation use **recover**,
+   and for missing derived integration use **repair**. Review the plan before
+   **uninstall** (retain settings) or **purge** (erase managed settings too).
+   Gaming Mode Diagnostics exports a redacted report to Documents on request.
+
+### Offline identity check for an RC
+
+The release page must also provide the small release.json and release.sig
+verification files. Keep them beside the single installer archive. Use the
+independently trusted publisher.pem. In that directory run:
+
+```sh
+openssl pkey -pubin -in publisher.pem -outform DER | sha256sum
+openssl pkeyutl -verify -pubin -inkey publisher.pem -rawin -in release.json -sigfile release.sig
+```
+
+Compare the first result to the independently published fingerprint. Continue
+only after the second command prints `Signature Verified Successfully`.
+Open release.json as text and find the installer entry for steamos-x86_64-decky.
+Confirm its version and source_sha equal the top-level values, and its filename
+matches the archive. Run `sha256sum -- *.tar.zst` in a directory containing
+only this installer archive and compare the complete digest to the entry.
+A missing trust anchor, bad signature or different checksum ends installation.
+A future supported bootstrap must arrange the verified key for the privileged
+installer without asking end users to configure system files.
+
 ## Desktop workflow
 
 Authenticate the downloaded kit using the independently trusted publisher key

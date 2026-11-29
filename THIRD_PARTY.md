@@ -67,3 +67,16 @@ The package recipe records the wheel digest and stages the license texts
 inside the ZIP. It defers optional XML imports for the Loader interpreter.
 React and Decky UI are provided by Steam and Loader. Frontend build tools
 and node_modules are excluded. See the [Decky recipe](applications/decky/README.md).
+
+The source archive now carries the exact published TypeScript sources, metadata
+and LGPL 2.1 text of @decky/api 1.1.3 in third_party/decky-api-1.1.3. The plugin
+producer compares them with its locked npm dependency. The unmodified upstream
+library is compiled into the frontend bundle. See the release clearance memo
+for the outstanding modified-library rebuild and installation review.
+
+Mate's libCEC patch is maintained by Viktor Liho. Its recorded changes on
+2026-08-08, 2026-08-21 and 2026-08-22 introduce the transaction interface,
+address Philips ActiveSource teardown and limit the OSD name length. The
+upstream source and patch are separate files in the source archive. The Linux
+build includes AMD's historical ADL headers. Their redistribution basis
+requires explicit review before publication.
