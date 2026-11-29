@@ -185,7 +185,7 @@ COMPAT = {"device_protocol": 1, "wake_extension": 1, "dbus_interface": "org.ceci
           "api_major": 1, "minimum_api_minor": 1, "configuration_schema": 1}
 
 
-def validate_plugin_layout(entries):
+def plugin_members():
     members = set("""LICENSE dist/index.js licenses/dbus-next.txt licenses/decky-api.txt
         licenses/template.txt licenses/tslib.txt main.py package.json plugin.json product.json""".split())
     for module in ("client","contract","diagnostics"):
@@ -196,8 +196,24 @@ def validate_plugin_layout(entries):
             glib/message_bus glib/proxy_object introspection message message_bus proxy_object
             service signature validators""".split():
         members.add("py_modules/dbus_next/" + module + ".py")
-    require(sorted(e.filename for e in entries) == sorted(APP + "/" + name for name in members),
+    return {APP + "/" + name for name in members}
+
+
+def validate_plugin_layout(entries):
+    require(sorted(e.filename for e in entries) == sorted(plugin_members()),
             "Unexpected Decky package layout")
+
+
+def bounded_copy(source, dest, limit):
+    # The extracted download directory remains writable by the desktop user.
+    fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as stream:
+        st = os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and 0 < st.st_size <= limit, "Invalid kit input: " + source.name)
+        data = stream.read(st.st_size + 1)
+        require(len(data) == st.st_size, "Kit file changed while staging: " + source.name)
+        with dest.open("xb") as output:
+            output.write(data)
 
 
 def integrated_payload(kit, work, key, development):
@@ -205,8 +221,7 @@ def integrated_payload(kit, work, key, development):
     manifest = work / "kit.json"
     signature = work / "kit.sig"
     for src, dest, limit in ((kit/"kit.json", manifest, 65536), (kit/"kit.json.sig", signature, 64)):
-        require(src.is_file() and 0 < src.stat().st_size <= limit, "Missing or invalid " + src.name)
-        shutil.copyfile(src, dest)
+        bounded_copy(src, dest, limit)
     run("openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin",
         "-in", manifest, "-sigfile", signature, stdout=subprocess.DEVNULL)
     obj = json.loads(manifest.read_bytes())
@@ -228,10 +243,8 @@ def integrated_payload(kit, work, key, development):
     require(set(obj["files"]) == required and set(obj["components"]) == set(names), "Incomplete kit")
     for name in sorted(required):
         src = kit / name
-        require(src.is_file() and not src.is_symlink() and 0 < src.stat().st_size <= 32*1024**2,
-                "Invalid kit asset " + name)
         dest = work / name
-        shutil.copyfile(src, dest)
+        bounded_copy(src, dest, 32*1024**2)
         require(digest(dest) == obj["files"][name], "Kit checksum mismatch: " + name)
     for role, name in names.items():
         r = obj["components"][role]
@@ -495,34 +508,60 @@ def desktop_home(root, desktop):
     return Path(pwd.getpwnam(desktop).pw_dir) if root == Path("/") else root/"home"/desktop
 
 
+def loader_location(unit, home, desktop):
+    if unit["LoadState"] == "not-found":
+        return None
+    require(unit["LoadState"] == "loaded" and not unit.get("EnvironmentFiles"),
+            "Unsupported Loader service configuration")
+    env = dict(v.split("=", 1) for v in shlex.split(unit["Environment"]) if "=" in v)
+    working = Path(unit["WorkingDirectory"])
+    require(working.is_absolute() and working.name == "services", "Unrecognized Loader service layout")
+    default = Path(env["PLUGIN_PATH"]).parent if "PLUGIN_PATH" in env else working.parent
+    user_base = Path(env.get("UNPRIVILEGED_PATH", str(default)))
+    require(env.get("UNPRIVILEGED_USER",desktop) == desktop and
+            ("UNPRIVILEGED_USER" in env or home in user_base.parents), "Loader belongs to another desktop user")
+    base = Path(env.get("PRIVILEGED_PATH", str(user_base)))
+    require(base.is_absolute() and ".." not in base.parts, "Invalid configured Loader location")
+    if home in base.parents:
+        return str(base.relative_to(home)/"plugins")
+    require(Path("/opt") in base.parents or Path("/var/lib") in base.parents,
+            "External Loader location requires a supported persistent installation root")
+    return str(base/"plugins")
+
+
+def plugin_parent(root, desktop, location):
+    path = Path(location)
+    if path.is_absolute():
+        require(".." not in path.parts and path.name=="plugins" and
+                (Path("/opt") in path.parents or Path("/var/lib") in path.parents),
+                "Invalid external Loader location")
+        return rooted(root,path)
+    rel = relative_name(location)
+    require(rel.name=="plugins" and len(rel.parts)>=2, "Invalid recorded Loader directory")
+    return desktop_home(root,desktop)/rel
+
+
 def loader_root(root, desktop):
     home = desktop_home(root, desktop)
     if root == Path("/"):
-        values = run("systemctl", "show", "plugin_loader.service", "-p", "LoadState", "-p", "Environment",
-                     "-p", "WorkingDirectory", capture_output=True, text=True).stdout
-        unit = dict(line.split("=", 1) for line in values.splitlines())
-        if unit["LoadState"] == "not-found":
-            return None
-        require(unit["LoadState"] == "loaded", "Decky service definition is unavailable")
-        env = dict(v.split("=", 1) for v in shlex.split(unit["Environment"]) if "=" in v)
-        base = Path(env.get("UNPRIVILEGED_PATH", str(home/"homebrew")))
-        require(Path(unit["WorkingDirectory"]).name == "services", "Unrecognized Loader layout")
+        values = run("systemctl","show","plugin_loader.service","-p","LoadState","-p","Environment",
+                     "-p","WorkingDirectory","-p","EnvironmentFiles",capture_output=True,text=True).stdout
+        unit = dict(line.split("=",1) for line in values.splitlines())
     else:
         marker = rooted(root, Path("/etc/systemd/system/plugin_loader.service"))
         if not marker.exists():
             return None
-        base = rooted(root, Path(marker.read_text().strip()))
-    relative = base.relative_to(home)
-    require(relative.parts and ".." not in relative.parts and plain(base/"plugins").is_dir(),
-            "Invalid Decky plugins directory for the selected desktop user")
-    return str(relative/"plugins")
+        unit = json.loads(marker.read_bytes())
+        home = Path("/home")/desktop
+    location = loader_location(unit,home,desktop)
+    if location:
+        require(plain(plugin_parent(root,desktop,location)).is_dir(), "Decky plugins directory is unavailable")
+    return location
 
 
 @contextlib.contextmanager
 def plugin_directory(root, desktop, location):
-    rel = relative_name(location)
-    require(rel.name == "plugins" and len(rel.parts) >= 2, "Invalid recorded Loader directory")
-    parent = desktop_home(root, desktop)/rel
+    parent = plugin_parent(root,desktop,location)
     with pinned_parent(parent/APP) as fd:
         st = os.fstat(fd)
         require(st.st_uid == os.geteuid() and not st.st_mode & 0o022, "Loader plugin root must be administrator-controlled")
@@ -564,8 +603,11 @@ def live_runtime(receipt):
     revision = field(snapshot("GetConfiguration"),"revision","t")
     state = snapshot("GetStatus")
     unit = run("systemctl","show",UNITS[0],"-p","InvocationID","-p","MainPID",capture_output=True,text=True).stdout
+    properties = dict(line.split("=",1) for line in unit.splitlines())
+    require(re.fullmatch("[1-9][0-9]*",properties["MainPID"]) and re.fullmatch("[0-9a-f]{32}",properties["InvocationID"]),
+            "Main service has no active invocation")
     require(owner() == sender, "Mate service owner changed")
-    return sender, revision, unit, state.get("session_state"), state.get("device_id")
+    return sender, revision, properties, field(state,"session_state","s"), state.get("device_id")
 
 
 def activate_plugin(tx, journal, receipt, previous, kit, work, location):
@@ -609,7 +651,7 @@ def activate_plugin(tx, journal, receipt, previous, kit, work, location):
             check_plugin(dest, old["files"])
         plugin = dict(id=APP, created=True, location=location, files=files, directory_identity=identity)
         receipt["decky"] = plugin
-        components["decky"] = dict(component(frontend, str(desktop_home(tx.root,desktop)/location/APP)), state="installed")
+        components["decky"] = dict(component(frontend, str(plugin_parent(tx.root,desktop,location)/APP)), state="installed")
         if exists and files == old["files"]:
             return
         token = secrets.token_hex(12)
@@ -1280,7 +1322,7 @@ def removal_inventory(tx, r, replay=False):
             if "location" in plugin:
                 with plugin_directory(root,desktop,plugin["location"]) as (_, identity):
                     require(identity == plugin["directory_identity"], "Replaced Decky root")
-                tree(home / plugin["location"] / APP, plugin["files"], uid)
+                tree(plugin_parent(root,desktop,plugin["location"]) / APP, plugin["files"], uid)
             else:
                 tree(home / "homebrew/plugins" / APP, plugin["files"], desktop_uid)
     else:
@@ -1612,6 +1654,7 @@ with tempfile.TemporaryDirectory(dir="/run") as tmp:
     code.write_bytes(sys.stdin.buffer.read(1024 * 1024))
     subprocess.run(["/usr/bin/openssl","pkeyutl","-verify","-pubin","-inkey",key,
                     "-rawin","-in",code,"-sigfile",signature], check=True)
+    globals()["__file__"] = str(code)
     exec(compile(code.read_bytes(),str(code),"exec"))
 """
 
@@ -1740,6 +1783,7 @@ def main():
     def payload(work):
         if integrated:
             meta, archive = integrated_payload(kit, work, key, args.development)
+            require(digest(Path(__file__)) == meta["files"]["mate-install.py"], "Running installer differs from signed kit")
             return meta, meta["components"]["runtime"], archive
         rec, archive = authenticate(kit, work, key, args.development)
         return None, rec, archive

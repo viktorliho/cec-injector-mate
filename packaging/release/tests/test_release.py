@@ -9,7 +9,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from kit import NATIVE_NOTICES, SOURCE_FILES, build as build_kit
+from kit import NATIVE_NOTICES, SOURCE_FILES, build as build_kit, installer_contract
 from identity import ROOT
 from identity import product, write_header
 from release import CATALOG, SECTIONS, assemble, canonical, digest, load, record, verify
@@ -85,7 +85,7 @@ class AssemblyTests(unittest.TestCase):
             if role == "decky":
                 with zipfile.ZipFile(path, "w") as archive:
                     for name, data in {"main.py": b"# fixture", "dist/index.js": b"// fixture",
-                                       **dict.fromkeys(("LICENSE","licenses/template.txt","licenses/decky-api.txt","licenses/tslib.txt","licenses/dbus-next.txt"), b"fixture license"),
+                                       **{n.split("/",1)[1]: b"fixture" for n in installer_contract().plugin_members()},
                                        "plugin.json": canonical({"flags": []}),
                                        "package.json": canonical(self.identity),
                                        "product.json": canonical(self.identity)}.items():

@@ -23,7 +23,6 @@ class Integrated(unittest.TestCase):
         archive, = Path(os.environ["MATE_TEST_KIT"]).glob("*.tar.zst")
         subprocess.run(["tar","--zstd","-xf",archive,"-C",base],check=True)
         kit = base/"CEC Injector Mate"
-        subprocess.run(["/usr/bin/python3","-I",kit/"mate-install.py","--help"],check=True,capture_output=True)
         key = base/"private"
         public = base/"public"
         m.run("openssl","genpkey","-algorithm","ED25519","-out",key)
@@ -32,6 +31,7 @@ class Integrated(unittest.TestCase):
         cls.work = base/"verified"
         cls.work.mkdir()
         cls.kit, archive = m.integrated_payload(kit, cls.work, public, json.loads((kit/"kit.json").read_bytes())["channel"]=="development")
+        subprocess.run(["/usr/bin/python3","-I",cls.work/"mate-install.py","--help"],check=True,capture_output=True)
         cls.runtime = cls.kit["components"]["runtime"]
         cls.bundle = m.extract(archive, cls.work, cls.kit["source_sha"])
         cls.public, cls.directory = public, kit
@@ -83,10 +83,24 @@ class Integrated(unittest.TestCase):
         self.assertIsNone(m.loader_root(self.root,"deck"))
         unit = self.root/"etc/systemd/system/plugin_loader.service"
         unit.parent.mkdir(parents=True)
-        unit.write_text("/home/deck/custom-loader")
+        config = dict(LoadState="loaded",WorkingDirectory="/home/deck/homebrew/services",
+                      Environment="UNPRIVILEGED_PATH=/home/deck/homebrew PRIVILEGED_PATH=/home/deck/custom-loader")
+        unit.write_text(json.dumps(config))
         self.assertEqual(m.loader_root(self.root,"deck"),self.location)
         with self.assertRaises(ValueError):
             m.loader_root(self.root,"other")
+
+    def test_external_privileged_plugin_root(self):
+        unit = dict(LoadState="loaded",WorkingDirectory="/home/deck/custom/services",
+                    Environment="PRIVILEGED_PATH=/opt/loader UNPRIVILEGED_USER=deck")
+        location = m.loader_location(unit,Path("/home/deck"),"deck")
+        plugins = self.root/"opt/loader/plugins"
+        plugins.mkdir(parents=True)
+        self.install(location)
+        self.assertTrue((plugins/m.APP/"plugin.json").exists())
+        with self.tx.lock():
+            m.remove_installation(self.tx,"purge")
+        self.assertEqual(list(plugins.iterdir()),[])
 
     def test_collision_rolls_back(self):
         (self.plugins/m.APP).mkdir()
@@ -212,3 +226,23 @@ class Integrated(unittest.TestCase):
             for name in ("../escape","cec-injector-mate/extra.py","cec-injector-mate/dist/index.js"):
                 with self.assertRaises(ValueError):
                     m.validate_plugin_layout([*entries,zipfile.ZipInfo(name)])
+
+    def test_live_handshake_checks_service_identity(self):
+        from types import SimpleNamespace
+        owner = ":1.23"
+        version = {k:{"type":t,"data":v} for k,t,v in (
+            ("product_version","s",self.runtime["version"]),("source_sha","s",self.runtime["source_sha"]),
+            ("api_major","u",1),("api_minor","u",1),("configuration_schema","u",1),
+            ("features","as",["configuration.cas","actions.async","status.discovery","events.cec"]))}
+        state = {"session_state":{"type":"s","data":"connected"}}
+        def replies():
+            wire = [owner,version,{"revision":{"type":"t","data":2**63}},state]
+            return [*(SimpleNamespace(stdout=json.dumps({"data":[v]})) for v in wire),
+                    SimpleNamespace(stdout="MainPID=10\nInvocationID="+"a"*32),
+                    SimpleNamespace(stdout=json.dumps({"data":[owner]}))]
+        with patch.object(m,"run",side_effect=replies()):
+            self.assertEqual(m.live_runtime(self.runtime)[1],2**63)
+        for key,value in (("source_sha","a"*40),("api_major",2),("api_minor",0),("configuration_schema",2),("features",[])):
+            with self.subTest(key=key), patch.dict(version[key],data=value), patch.object(m,"run",side_effect=replies()):
+                with self.assertRaisesRegex(ValueError,"incompatible"):
+                    m.live_runtime(self.runtime)

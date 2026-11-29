@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import tarfile
 import zipfile
 
 from identity import checkout, product
@@ -136,57 +135,6 @@ def verify_decky_identity(path, identity):
         raise ValueError("invalid Decky ZIP") from error
 
 
-def verify_integrated(folder, row, records, identity, key=None):
-    by_role = {r["component"]:r for r in records if r["distribution"] == row["id"]}
-    base = folder / by_role["installer"]["filename"]
-    names = {r["filename"] for role,r in by_role.items() if role != "installer"}
-    names.update(("Install Mate.desktop","mate-install.py","LICENSE","THIRD_PARTY.md"))
-    optional = {"kit.json.sig","mate-install.py.sig"}
-    data = {}
-    hashes = {}
-    with subprocess.Popen(["zstd","-dc",base], stdout=subprocess.PIPE) as proc:
-        try:
-            with tarfile.open(fileobj=proc.stdout,mode="r|") as archive:
-                for entry in archive:
-                    prefix = "CEC Injector Mate/"
-                    name = entry.name.removeprefix(prefix)
-                    require(entry.name == prefix+name and name in names | optional | {"kit.json"} and
-                            entry.isfile() and entry.mode == (0o755 if name=="Install Mate.desktop" else 0o644)
-                            and name not in hashes and 0 < entry.size <= 32*1024**2, "Unsafe integrated kit entry")
-                    stream = archive.extractfile(entry)
-                    if name in ("mate-install.py","kit.json",*optional):
-                        require(entry.size <= 1024**2, "Oversized installer metadata")
-                        data[name] = stream.read()
-                        hashes[name] = hashlib.sha256(data[name]).hexdigest()
-                    else:
-                        hashes[name] = stream_hash(stream)
-            padding = proc.stdout.read(32769)
-            require(len(padding)<=32768 and not padding.strip(b"\0") and proc.wait()==0, "Trailing kit data")
-        finally:
-            proc.stdout.close()
-            if proc.poll() is None:
-                proc.kill()
-    require(set(hashes) >= names | {"kit.json"}, "Missing integrated kit asset")
-    meta = json.loads(data["kit.json"],object_pairs_hook=unique)
-    require(data["kit.json"] == canonical(meta) and meta["schema"]==1 and meta["distribution"]==row["id"]
-            and all(meta.get(k)==v for k,v in identity.items()) and meta["compatibility"]==row["compatibility"],
-            "Integrated compatibility or identity mismatch")
-    require(meta["files"]=={n:hashes[n] for n in names} and
-            meta["components"]=={k:by_role[k] for k in ("runtime","decky","source")},
-            "Integrated component record mismatch")
-    for role in ("runtime","decky","source","guide"):
-        r = by_role[role]
-        require(hashes[r["filename"]]==r["sha256"], "Embedded component digest mismatch: "+role)
-    if key or optional & set(data):
-        require(optional <= set(data), "Missing kit signature")
-        if key:
-            with tempfile.TemporaryDirectory() as tmp:
-                for name,value in data.items():
-                    (Path(tmp)/name).write_bytes(value)
-                for name in ("mate-install.py","kit.json"):
-                    verify_signature(Path(tmp)/name,Path(tmp)/(name+".sig"),key)
-
-
 def stage_headless(build, identity):
     target = build / "components"
     target.mkdir(exist_ok=True)
@@ -245,6 +193,7 @@ def assemble(identity, catalog, inputs, output, previous):
                 verify_decky_identity(path, identity)
             artifacts.append(expected)
         if row["id"] == "steamos-x86_64-decky":
+            from kit import verify_integrated
             verify_integrated(inputs,row,artifacts,identity)
     artifacts.sort(key=lambda a: a["filename"])
     evidence = load(regular(inputs / "evidence.json"))
@@ -305,6 +254,7 @@ def verify(folder, key):
     require({p.name for p in folder.iterdir()} == expected, "unexpected release assets")
     for row in release["distributions"]:
         if row["id"] == "steamos-x86_64-decky":
+            from kit import verify_integrated
             verify_integrated(folder,row,release["artifacts"],identity,key)
     return release
 

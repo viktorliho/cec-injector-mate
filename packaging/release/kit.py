@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 import zipfile
 
 from identity import ROOT, checkout
-from release import CATALOG, canonical, load, record, regular, require, verify_decky_identity, verify_signature
+from release import CATALOG, canonical, load, record, regular, require, stream_hash, unique, verify_decky_identity, verify_signature
 
 DIST = "steamos-x86_64-decky"
 INSTALLER = ROOT / "packaging/steamos/installer"
@@ -51,6 +52,79 @@ def archive_files(path, required):
     return files
 
 
+def installer_contract():
+    # Load only the reviewed checkout. Never import a producer archive.
+    spec = importlib.util.spec_from_file_location("mate_installer",ROOT/ENTRY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def verify_integrated(folder, row, records, identity, key=None):
+    by_role = {r["component"]:r for r in records if r["distribution"] == row["id"]}
+    base = folder / by_role["installer"]["filename"]
+    names = {r["filename"] for role,r in by_role.items() if role != "installer"}
+    names.update(("Install Mate.desktop","mate-install.py","LICENSE","THIRD_PARTY.md"))
+    optional = {"kit.json.sig","mate-install.py.sig"}
+    data = {}
+    hashes = {}
+    with subprocess.Popen(["zstd","-dc",base], stdout=subprocess.PIPE) as proc:
+        try:
+            with tarfile.open(fileobj=proc.stdout,mode="r|") as archive:
+                for entry in archive:
+                    prefix = "CEC Injector Mate/"
+                    name = entry.name.removeprefix(prefix)
+                    require(entry.name == prefix+name and name in names | optional | {"kit.json"} and
+                            entry.isfile() and entry.mode == (0o755 if name=="Install Mate.desktop" else 0o644)
+                            and name not in hashes and 0 < entry.size <= 32*1024**2, "Unsafe integrated kit entry")
+                    stream = archive.extractfile(entry)
+                    if name in ("mate-install.py","kit.json",*optional):
+                        require(entry.size <= 1024**2, "Oversized installer metadata")
+                        data[name] = stream.read()
+                        hashes[name] = hashlib.sha256(data[name]).hexdigest()
+                    else:
+                        hashes[name] = stream_hash(stream)
+            padding = proc.stdout.read(32769)
+            require(len(padding)<=32768 and not padding.strip(b"\0") and proc.wait()==0, "Trailing kit data")
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+    require(set(hashes) >= names | {"kit.json"}, "Missing integrated kit asset")
+    meta = json.loads(data["kit.json"],object_pairs_hook=unique)
+    require(data["kit.json"] == canonical(meta) and meta["schema"]==1 and meta["distribution"]==row["id"]
+            and all(meta.get(k)==v for k,v in identity.items()) and meta["compatibility"]==row["compatibility"],
+            "Integrated compatibility or identity mismatch")
+    require(meta["files"]=={n:hashes[n] for n in names} and
+            meta["components"]=={k:by_role[k] for k in ("runtime","decky","source")},
+            "Integrated component record mismatch")
+    for role in ("runtime","decky","source","guide"):
+        r = by_role[role]
+        require(hashes[r["filename"]]==r["sha256"], "Embedded component digest mismatch: "+role)
+    source = archive_files(folder/by_role["source"]["filename"],SOURCE_FILES)
+    runtime = archive_files(folder/by_role["runtime"]["filename"],NATIVE_NOTICES | {"bundle/MANIFEST.txt"})
+    require([json.loads(line.removeprefix("Product identity: ")) for line in runtime["bundle/MANIFEST.txt"].decode().splitlines()
+             if line.startswith("Product identity: ")] == [identity], "Embedded runtime mismatch")
+    for entry, asset in ((GUIDE,by_role["guide"]["filename"]),(ENTRY,"mate-install.py"),("LICENSE","LICENSE"),
+                         ("THIRD_PARTY.md","THIRD_PARTY.md"),(DESKTOP,"Install Mate.desktop")):
+        material = source["source/mate/"+entry]
+        if entry == DESKTOP and identity["channel"] == "development":
+            material = material.replace(b"'menu', '--kit'", b"'menu', '--development', '--kit'")
+        require(hashlib.sha256(material).hexdigest() == hashes[asset], "Kit differs from corresponding source: " + asset)
+    require(all(word in source["source/mate/"+GUIDE] for word in
+                (b"Install Mate.desktop",b"install-frontend",b"uninstall",b"purge",b"recover")), "Incomplete guide")
+    with zipfile.ZipFile(folder/by_role["decky"]["filename"]) as archive:
+        installer_contract().validate_plugin_layout(archive.infolist())
+    if key or optional & set(data):
+        require(optional <= set(data), "Missing kit signature")
+        if key:
+            with tempfile.TemporaryDirectory() as tmp:
+                for name,value in data.items():
+                    (Path(tmp)/name).write_bytes(value)
+                for name in ("mate-install.py","kit.json"):
+                    verify_signature(Path(tmp)/name,Path(tmp)/(name+".sig"),key)
+
+
 def build(native, frontend, output, identity, signatures=None, key=None):
     row = next(r for r in load(CATALOG)["distributions"] if r["id"] == DIST)
     names = {role: pattern.format(**identity) for role, pattern in row["components"].items()}
@@ -73,6 +147,7 @@ def build(native, frontend, output, identity, signatures=None, key=None):
     plugin = frontend / names["decky"]
     verify_decky_identity(plugin, identity)
     with zipfile.ZipFile(plugin) as archive:
+        installer_contract().validate_plugin_layout(archive.infolist())
         for name in ("LICENSE", "licenses/template.txt", "licenses/decky-api.txt", "licenses/tslib.txt", "licenses/dbus-next.txt"):
             require(archive.read("cec-injector-mate/" + name).strip(), "Missing Decky notice " + name)
     for name in (ENTRY, DESKTOP, "LICENSE", "THIRD_PARTY.md", GUIDE):

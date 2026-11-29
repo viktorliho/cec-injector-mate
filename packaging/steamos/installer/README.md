@@ -44,6 +44,10 @@ Use **install-frontend** from the same menu to complete deferred setup or
 apply a compatible signed frontend to a running, paired Mate service. Finish
 pairing first when the service is offline. The installer compares the live API,
 service owner, main PID, invocation ID, session state and configuration revision.
+Loader discovery follows the loaded system unit's PRIVILEGED_PATH, then its
+unprivileged base and legacy PLUGIN_PATH settings. The plugins directory must
+be administrator-owned. Supported custom roots are below the selected user's
+home, /opt or /var/lib. Environment-file overrides require manual inspection.
 The root-owned receipt records component origins and the selected Loader location.
 On an interrupted update select **recover** with the authenticated kit. An
 unexpected plugin directory, changed file or replacement Loader root requires
