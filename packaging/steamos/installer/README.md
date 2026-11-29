@@ -1,8 +1,7 @@
 # SteamOS Desktop Mode installer foundation
 
 This development kit targets SteamOS on x86-64 PCs. SteamOS build qualification,
-hardware acceptance, the Decky component and the integrated public download are
-pending. The signed release inventory continues to require the complete product.
+hardware acceptance, license clearance and public signing are pending. The signed release inventory continues to require the complete product.
 
 ## Desktop workflow
 
@@ -21,6 +20,34 @@ canonical installer and 64 MiB available on each deployment filesystem. It
 checks the runtime against the target dynamic loader before activation.
 The exact OS build, USB Remote Wake, CEC behavior, Desktop launch and atomic
 OS update require real-machine qualification.
+
+## Integrated Desktop Mode kit
+
+Download the installer archive for SteamOS x86-64 listed in the official release.
+Verify the publisher signature on the release metadata with the independently
+obtained Mate public key and compare the installer archive digest before extraction
+or opening the launcher. An unsigned CI build cannot activate a production install.
+The kit contains the headless runtime, matching Decky ZIP, corresponding source,
+notices, this guide and the signed installer inventory. No network is required
+during activation. A development inventory and launcher require signatures from
+the explicitly enrolled development key.
+
+Open **Install Mate.desktop**. Review the Injector selection and Loader path,
+confirm, then authorize the operation. If Loader is absent, choose whether to
+defer the frontend. Enter Gaming Mode and open Mate from the Decky panel.
+If the panel has not refreshed, use Loader's plugin reload control if available
+or return to Gaming Mode at your convenience. The installer verifies files on
+disk. Seeing the panel and checking Mate status verifies discovery by the running
+Loader. Physical console acceptance is pending.
+
+Use **install-frontend** from the same menu to complete deferred setup or
+apply a compatible signed frontend to a running, paired Mate service. Finish
+pairing first when the service is offline. The installer compares the live API,
+service owner, main PID, invocation ID, session state and configuration revision.
+The root-owned receipt records component origins and the selected Loader location.
+On an interrupted update select **recover** with the authenticated kit. An
+unexpected plugin directory, changed file or replacement Loader root requires
+ownership review. **uninstall** and **purge** use the recorded plugin inventory.
 
 ## Commands
 
@@ -50,7 +77,7 @@ openssl pkeyutl -sign -rawin -inkey test-private.pem -in mate-install.py -out ma
 Keep the private key outside the kit. The fixture tests generate temporary keys.
 The RC path requires signed M17B2 release.json/release.sig, an independently
 provisioned publisher.pem and a matching entry-point signature. First-install
-publisher trust provisioning and final kit assembly remain release gates.
+publisher trust provisioning remains a release gate. Integrated builds also sign kit.json.
 The privileged bootstrap rechecks the exact entry-point bytes with OpenSSL.
 The installer verifies the signed runtime digest again inside root-private
 storage before extracting regular files and directories and checking the

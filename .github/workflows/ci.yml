@@ -441,3 +441,50 @@ jobs:
           name: product-input-decky
           path: build/decky/first/
           if-no-files-found: error
+
+  installer-integration:
+    needs: [steamos-headless, decky-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: steamos-x86_64-headless-development
+          path: build/native
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: product-input-decky
+          path: build/decky
+      - name: Assemble and compare isolated offline kits
+        env:
+          INVENTORY_SIGNATURE: ${{ vars.MATE_KIT_INVENTORY_SIGNATURE }}
+          ENTRY_SIGNATURE: ${{ vars.MATE_KIT_ENTRY_SIGNATURE }}
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          if [[ "$GITHUB_REF_TYPE" == tag && -n "$INVENTORY_SIGNATURE$ENTRY_SIGNATURE" ]]; then
+            mkdir build/signatures
+            printf '%s' "$INVENTORY_SIGNATURE" | base64 --decode > build/signatures/kit.json.sig
+            printf '%s' "$ENTRY_SIGNATURE" | base64 --decode > build/signatures/mate-install.py.sig
+            args+=(--signatures build/signatures --trusted-key packaging/release/trust/publisher.pem)
+          fi
+          for out in first second; do
+            python3 -B packaging/release/kit.py build/native/components build/decky build/$out "${args[@]}"
+          done
+          diff -qr build/first build/second
+          MATE_TEST_COMPONENTS=build/native/components MATE_TEST_KIT=build/first \
+            python3 -B -m unittest discover -s packaging/steamos/installer/tests -v
+      - name: Test the extracted kit offline in a clean runtime
+        run: |
+          docker build -t mate-kit-smoke - <<'DOCKER'
+          FROM debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef
+          RUN apt-get update && apt-get install -y --no-install-recommends python3 zstd openssl libsystemd0 libudev1 libdrm2
+          DOCKER
+          docker run --rm --network none --read-only --tmpfs /tmp --user 65534:65534 \
+            -v "$PWD:/mate:ro" -w /mate -e MATE_TEST_KIT=build/first mate-kit-smoke \
+            python3 -B -m unittest discover -s packaging/steamos/installer/tests -p test_integrated.py -v
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: product-input-integrated
+          path: build/first/
+          if-no-files-found: error

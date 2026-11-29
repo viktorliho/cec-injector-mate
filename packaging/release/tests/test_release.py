@@ -1,4 +1,6 @@
 import copy
+import io
+import tarfile
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +9,8 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from kit import NATIVE_NOTICES, SOURCE_FILES, build as build_kit
+from identity import ROOT
 from identity import product, write_header
 from release import CATALOG, SECTIONS, assemble, canonical, digest, load, record, verify
 
@@ -64,9 +68,24 @@ class AssemblyTests(unittest.TestCase):
         for role, template in row["components"].items():
             path = self.inputs / template.replace("{version}", self.identity["version"])
             path.write_text("Synthetic fixture " + role)
+            if role in ("runtime","source"):
+                payload = {name:b"fixture license" for name in NATIVE_NOTICES}
+                payload["bundle/MANIFEST.txt"] = b"Product identity: " + canonical(self.identity)
+                if role == "source":
+                    payload = {name:(ROOT/name.removeprefix("source/mate/")).read_bytes()
+                               if name.startswith("source/mate/") else b"fixture license" for name in SOURCE_FILES}
+                    payload["source/mate/packaging/release/identity.py"] = ('archived_sha = "' + self.identity["source_sha"] + '"').encode()
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf,mode="w") as tar:
+                    for name,data in sorted(payload.items()):
+                        entry = tarfile.TarInfo(name)
+                        entry.size = len(data)
+                        tar.addfile(entry,io.BytesIO(data))
+                path.write_bytes(subprocess.check_output(["zstd","-qc"],input=buf.getvalue()))
             if role == "decky":
                 with zipfile.ZipFile(path, "w") as archive:
                     for name, data in {"main.py": b"# fixture", "dist/index.js": b"// fixture",
+                                       **dict.fromkeys(("LICENSE","licenses/template.txt","licenses/decky-api.txt","licenses/tslib.txt","licenses/dbus-next.txt"), b"fixture license"),
                                        "plugin.json": canonical({"flags": []}),
                                        "package.json": canonical(self.identity),
                                        "product.json": canonical(self.identity)}.items():
@@ -76,6 +95,14 @@ class AssemblyTests(unittest.TestCase):
             r = record(path, self.identity, row["id"], role, {"recipe": "synthetic-test", "inputs": {"fixture": 1}})
             files[path.name] = r["sha256"]
             (self.inputs / (path.name + ".record.json")).write_bytes(canonical(r))
+        if row["id"] == "steamos-x86_64-decky":
+            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                out = Path(tmp)/"kit"
+                build_kit(self.inputs,self.inputs,out,self.identity)
+                for file in out.iterdir():
+                    file.replace(self.inputs/file.name)
+                    if not file.name.endswith(".record.json"):
+                        files[file.name] = digest(self.inputs/file.name)
         self.evidence[row["id"]] = {"source_sha": self.identity["source_sha"], "artifacts": files,
             "checks": {k: {"status": "success", "reference": "fixture"}
                        for k in row["jobs"] + row["evidence"] + row["stable_evidence"]}}
@@ -175,14 +202,24 @@ class AssemblyTests(unittest.TestCase):
             self.build()
 
     def test_offline_verification(self):
-        self.build()
-        original = digest(self.output / "release.json")
         key = self.root / "private.pem"
         public = self.root / "public.pem"
         def openssl(*args):
             subprocess.run(["openssl", *args], check=True, capture_output=True)
         openssl("genpkey", "-algorithm", "ED25519", "-out", key)
         openssl("pkey", "-in", key, "-pubout", "-out", public)
+        subprocess.run(["tar","--zstd","-xf",self.path("installer"),"-C",self.root],check=True)
+        kit = self.root/"CEC Injector Mate"
+        for name in ("mate-install.py","kit.json"):
+            openssl("pkeyutl","-sign","-rawin","-inkey",key,"-in",kit/name,"-out",kit/(name+".sig"))
+        signed = self.root/"signed"
+        build_kit(self.inputs,self.inputs,signed,self.identity,kit,public)
+        for file in signed.iterdir():
+            file.replace(self.inputs/file.name)
+        asset = self.path("installer")
+        self.evidence[self.row["id"]]["artifacts"][asset.name] = digest(asset)
+        self.build()
+        original = digest(self.output / "release.json")
         with self.assertRaisesRegex(ValueError, "missing"):
             verify(self.output, public)
         signature = self.output / "release.sig"

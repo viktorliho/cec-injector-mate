@@ -35,3 +35,29 @@ Use detached Ed25519 signatures with OpenSSL 3 pkeyutl -rawin. OpenSSL supplies 
 Verify a downloaded release with an independently authenticated public key: python3 -B packaging/release/release.py verify RELEASE_DIR TRUSTED_PUBLIC.pem. Signatures protect publisher identity. Payload inventories detect corruption. A signed old release is still old: future updating must enforce downgrade/revocation policy and distinguish deliberate offline rollback.
 
 **Approval boundary.** No official signing key exists in this implementation. For approval only: designate an offline custodian and recovery custodian; on their offline machine use umask 077 and openssl genpkey -algorithm ED25519 -aes-256-cbc -out mate-release-private.pem, export with openssl pkey -in mate-release-private.pem -pubout -out publisher.pem, and record the DER public-key SHA-256 via openssl pkey -pubin -in publisher.pem -outform DER | sha256sum. Make an encrypted offline backup, verify recovery, independently publish the fingerprint, and review the public PEM into packaging/release/trust/publisher.pem. Configure protected tags and the mate-production-release environment with required reviewers before activation. Keep private keys off GitHub. After review, the offline signer signs release.json using openssl pkeyutl -sign -rawin -inkey mate-release-private.pem -in release.json -out release.sig. Only the base64 detached signature goes in the protected environment variable MATE_RELEASE_SIGNATURE. Independent installers must pin a verified public key through first-install trust. Planned rotation requires old-key authorization plus an independently confirmed new fingerprint. Compromise requires independent revocation/re-bootstrap, halting publication and identifying affected releases; an offline client cannot discover fresh revocations until its trusted policy is refreshed. Retain old verified release data for rollback. Before rotation, extend the single-key verifier to select trusted historical keys for previous-stable validation.
+
+## Integrated SteamOS producer
+
+From the clean product checkout run
+`python3 -B packaging/release/kit.py NATIVE_COMPONENTS DECKY_COMPONENTS OUTPUT`.
+For a tag pass the same `--tag` used by both producers. The CI job
+`installer-integration` compares two assemblies, extracts a kit, exercises
+maintenance in isolated roots and runs the offline smoke fixture. Its
+`product-input-integrated` artifact supplies both installer and guide records.
+
+For offline signing extract the unsigned candidate in a private workspace.
+Review the canonical kit.json and exact mate-install.py. Sign each file using
+the approved Ed25519 publisher procedure and use the suffix `.sig` for each
+detached signature. Re-run the producer with `--signatures DIRECTORY` and
+`--trusted-key PUBLIC.pem` to embed the verified signatures. The outer M17B2
+release signature binds the resulting final archive digest. This order avoids
+self-referential hashes. The development key is independent of production
+trust and stays outside artifacts. Unsigned review artifacts are ineligible for
+promotion. Hardware qualification, live authorization and license clearance
+still require independently reviewed evidence.
+
+The signed inventory names the exact runtime, corresponding source and Decky
+bytes and records their producer identities, the Mate1 compatibility contract,
+launcher, guide and notices. The installer receipt identifies the installer
+by signed inventory digest and entry-point digest. The extracted kit belongs
+to the person who downloaded it. Removal leaves that download under their control.

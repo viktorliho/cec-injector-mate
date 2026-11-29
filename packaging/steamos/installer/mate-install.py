@@ -12,12 +12,15 @@ import platform
 import pwd
 import re
 import shutil
+import secrets
+import shlex
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import zipfile
 
 APP = "cec-injector-mate"
 BASE = Path("/opt") / APP
@@ -176,6 +179,90 @@ def preflight(root, arch):
         except KeyError:
             errors.append("Missing DRM video group")
     return errors
+
+
+COMPAT = {"device_protocol": 1, "wake_extension": 1, "dbus_interface": "org.cecinjector.Mate1",
+          "api_major": 1, "minimum_api_minor": 1, "configuration_schema": 1}
+
+
+def validate_plugin_layout(entries):
+    members = set("""LICENSE dist/index.js licenses/dbus-next.txt licenses/decky-api.txt
+        licenses/template.txt licenses/tslib.txt main.py package.json plugin.json product.json""".split())
+    for module in ("client","contract","diagnostics"):
+        members.add("py_modules/mate_decky/" + module + ".py")
+    for module in """__init__ __version__ _private/__init__ _private/address _private/constants
+            _private/lazy_etree _private/marshaller _private/unmarshaller _private/util
+            aio/__init__ aio/message_bus aio/proxy_object auth constants errors glib/__init__
+            glib/message_bus glib/proxy_object introspection message message_bus proxy_object
+            service signature validators""".split():
+        members.add("py_modules/dbus_next/" + module + ".py")
+    require(sorted(e.filename for e in entries) == sorted(APP + "/" + name for name in members),
+            "Unexpected Decky package layout")
+
+
+def integrated_payload(kit, work, key, development):
+    """Copy verified inputs into private staging before parsing component archives."""
+    manifest = work / "kit.json"
+    signature = work / "kit.sig"
+    for src, dest, limit in ((kit/"kit.json", manifest, 65536), (kit/"kit.json.sig", signature, 64)):
+        require(src.is_file() and 0 < src.stat().st_size <= limit, "Missing or invalid " + src.name)
+        shutil.copyfile(src, dest)
+    run("openssl", "pkeyutl", "-verify", "-pubin", "-inkey", key, "-rawin",
+        "-in", manifest, "-sigfile", signature, stdout=subprocess.DEVNULL)
+    obj = json.loads(manifest.read_bytes())
+    canonical = (json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+    require(canonical == manifest.read_bytes() and obj["schema"] == 1 and obj["product"] == APP
+            and obj["distribution"] == "steamos-x86_64-decky" and obj["compatibility"] == COMPAT,
+            "Unsupported signed installer inventory")
+    sha = obj["source_sha"]
+    version = obj["version"]
+    require(re.fullmatch("[a-f0-9]{40}", sha) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*|-dev\+g[a-f0-9]{40})?", version),
+            "Invalid kit build identity")
+    require((development and obj["channel"] == "development" and version.endswith("-dev+g" + sha) and obj["tag"] is None)
+            or (not development and obj["channel"] == ("candidate" if "-rc." in version else "stable")
+                and "-dev" not in version and obj["tag"] == "v" + version), "Unexpected kit channel")
+    names = {"runtime": f"{APP}-{version}-steamos-x86_64.tar.zst", "source": f"{APP}-{version}-source.tar.zst",
+             "decky": f"{APP}-decky-{version}.zip"}
+    required = set(names.values()) | {"Install Mate.desktop", "mate-install.py", "LICENSE", "THIRD_PARTY.md",
+                                       f"{APP}-{version}-steamos-guide.md"}
+    require(set(obj["files"]) == required and set(obj["components"]) == set(names), "Incomplete kit")
+    for name in sorted(required):
+        src = kit / name
+        require(src.is_file() and not src.is_symlink() and 0 < src.stat().st_size <= 32*1024**2,
+                "Invalid kit asset " + name)
+        dest = work / name
+        shutil.copyfile(src, dest)
+        require(digest(dest) == obj["files"][name], "Kit checksum mismatch: " + name)
+    for role, name in names.items():
+        r = obj["components"][role]
+        require(all(r[k] == obj[k] for k in ("product","version","source_sha","tag","channel","distribution"))
+                and r["component"] == role and r["filename"] == name and r["sha256"] == obj["files"][name]
+                and r["size"] == (work/name).stat().st_size, "Component mismatch: " + role)
+    frontend = work / "frontend"
+    frontend.mkdir()
+    with zipfile.ZipFile(work/names["decky"]) as archive:
+        entries = archive.infolist()
+        validate_plugin_layout(entries)
+        require(0 < len(entries) <= 128 and sum(e.file_size for e in entries) <= 4*1024**2, "Oversized Decky ZIP")
+        for e in entries:
+            parts = e.filename.split("/")
+            require(len(parts) >= 2 and parts[0] == APP and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", p)
+                    for p in parts) and e.external_attr >> 16 == 0o100644, "Unsafe Decky ZIP entry")
+            path = frontend.joinpath(*parts[1:])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as out:
+                out.write(archive.read(e))
+            path.chmod(0o644)
+    for directory in (frontend, *(p for p in frontend.rglob("*") if p.is_dir())):
+        directory.chmod(0o755)
+    product = json.loads((frontend/"product.json").read_bytes())
+    package = json.loads((frontend/"package.json").read_bytes())
+    require(product == {k:obj[k] for k in ("product","version","source_sha","tag","channel")}
+            and package["source_sha"] == sha and package["version"] == version
+            and json.loads((frontend/"plugin.json").read_bytes())["flags"] == [], "Decky identity mismatch")
+    for name in ("dist/index.js","main.py","LICENSE","licenses/dbus-next.txt"):
+        require((frontend/name).stat().st_size, "Missing plugin file: " + name)
+    return obj, work/names["runtime"]
 
 
 def authenticate(kit, work, key, development):
@@ -402,6 +489,191 @@ def legacy_gui(release, desktop, home):
     return result
 
 
+def desktop_home(root, desktop):
+    require(isinstance(desktop, str) and re.fullmatch(r"[A-Za-z0-9_-]+", desktop) and desktop != "root",
+            "Select a non-root desktop session")
+    return Path(pwd.getpwnam(desktop).pw_dir) if root == Path("/") else root/"home"/desktop
+
+
+def loader_root(root, desktop):
+    home = desktop_home(root, desktop)
+    if root == Path("/"):
+        values = run("systemctl", "show", "plugin_loader.service", "-p", "LoadState", "-p", "Environment",
+                     "-p", "WorkingDirectory", capture_output=True, text=True).stdout
+        unit = dict(line.split("=", 1) for line in values.splitlines())
+        if unit["LoadState"] == "not-found":
+            return None
+        require(unit["LoadState"] == "loaded", "Decky service definition is unavailable")
+        env = dict(v.split("=", 1) for v in shlex.split(unit["Environment"]) if "=" in v)
+        base = Path(env.get("UNPRIVILEGED_PATH", str(home/"homebrew")))
+        require(Path(unit["WorkingDirectory"]).name == "services", "Unrecognized Loader layout")
+    else:
+        marker = rooted(root, Path("/etc/systemd/system/plugin_loader.service"))
+        if not marker.exists():
+            return None
+        base = rooted(root, Path(marker.read_text().strip()))
+    relative = base.relative_to(home)
+    require(relative.parts and ".." not in relative.parts and plain(base/"plugins").is_dir(),
+            "Invalid Decky plugins directory for the selected desktop user")
+    return str(relative/"plugins")
+
+
+@contextlib.contextmanager
+def plugin_directory(root, desktop, location):
+    rel = relative_name(location)
+    require(rel.name == "plugins" and len(rel.parts) >= 2, "Invalid recorded Loader directory")
+    parent = desktop_home(root, desktop)/rel
+    with pinned_parent(parent/APP) as fd:
+        st = os.fstat(fd)
+        require(st.st_uid == os.geteuid() and not st.st_mode & 0o022, "Loader plugin root must be administrator-controlled")
+        yield Path("/proc/self/fd")/str(fd), [st.st_dev, st.st_ino]
+
+
+def check_plugin(path, inventory, partial=False):
+    st = path.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022,
+            "Unexpected plugin directory owner or mode")
+    actual = contents(path)
+    require(all(inventory.get(n) == value for n,value in actual.items()) and (partial or actual == inventory),
+            "Foreign or modified content inside Mate plugin directory")
+
+
+def live_runtime(receipt):
+    def call(destination, path, interface, method, *args):
+        data = run("busctl","--system","--timeout=5s","--json=short","call",destination,path,
+                   interface,method,*args,capture_output=True,text=True)
+        return json.loads(data.stdout)["data"][0]
+    def owner():
+        return call("org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus",
+                    "GetNameOwner","s","org.cecinjector.Mate")
+    sender = owner()
+    require(re.fullmatch(r":[0-9]+\.[0-9]+", sender), "Invalid service owner")
+    def snapshot(method):
+        return call(sender,"/org/cecinjector/Mate","org.cecinjector.Mate1",method)
+    def field(data,key,signature):
+        v = data[key]
+        require(v["type"] == signature, "Invalid Mate reply: " + key)
+        return v["data"]
+    version = snapshot("GetVersionInfo")
+    require(field(version,"source_sha","s") == receipt["source_sha"] and
+            field(version,"product_version","s") == receipt["version"] and
+            field(version,"api_major","u") == 1 and field(version,"api_minor","u") >= 1 and
+            field(version,"configuration_schema","u") == 1 and
+            {"configuration.cas","actions.async","status.discovery","events.cec"} <= set(field(version,"features","as")),
+            "Installed Mate is incompatible with this frontend")
+    revision = field(snapshot("GetConfiguration"),"revision","t")
+    state = snapshot("GetStatus")
+    unit = run("systemctl","show",UNITS[0],"-p","InvocationID","-p","MainPID",capture_output=True,text=True).stdout
+    require(owner() == sender, "Mate service owner changed")
+    return sender, revision, unit, state.get("session_state"), state.get("device_id")
+
+
+def activate_plugin(tx, journal, receipt, previous, kit, work, location):
+    runtime = kit["components"]["runtime"]
+    frontend = kit["components"]["decky"]
+    def component(rec, location):
+        return {**{k:rec[k] for k in ("version","source_sha","sha256")}, "location":location,
+                "build_identity": f"{rec['channel']}:{rec['version']}:{rec['source_sha']}",
+                "compatibility":kit["compatibility"]}
+    components = dict(previous.get("components", {}))
+    if receipt["runtime_sha256"] == runtime["sha256"]:
+        components["runtime"] = component(runtime, receipt["release_directory"])
+    elif not isinstance(components.get("runtime"), dict):
+        require(previous["runtime_sha256"] and previous["source_sha"], "Missing previous runtime provenance")
+        channel = "development" if "-dev+" in previous["version"] else ("candidate" if "-rc." in previous["version"] else "stable")
+        installed = dict(version=previous["version"], source_sha=previous["source_sha"],
+                         sha256=previous["runtime_sha256"], channel=channel)
+        components["runtime"] = component(installed, receipt["release_directory"])
+    old_frontend = components.get("decky", {})
+    if old_frontend.get("source_sha") == frontend["source_sha"]:
+        require(old_frontend["sha256"] == frontend["sha256"], "Conflicting frontend under the same source identity")
+    components["installer"] = component(dict(runtime, sha256=digest(work/"kit.json")), str(STATE/"receipt.json"))
+    components["installer"]["digest_subject"] = "signed kit inventory"
+    receipt["components"] = components
+    old = previous.get("decky")
+    components["installer"]["entry_sha256"] = kit["files"]["mate-install.py"]
+    if location is None:
+        require(not old, "Previously installed frontend requires its recorded Loader directory")
+        components["decky"] = dict(component(frontend,None), state="deferred")
+        return
+    desktop = receipt["desktop_user"]
+    if old:
+        require(old.get("location") == location, "Recorded Decky installation location has changed")
+    source = work/"frontend"
+    files = contents(source)
+    with plugin_directory(tx.root, desktop, location) as (base, identity):
+        dest = base/APP
+        exists = os.path.lexists(dest)
+        if exists:
+            require(old and old.get("directory_identity") == identity, "Plugin name belongs to another installation")
+            check_plugin(dest, old["files"])
+        plugin = dict(id=APP, created=True, location=location, files=files, directory_identity=identity)
+        receipt["decky"] = plugin
+        components["decky"] = dict(component(frontend, str(desktop_home(tx.root,desktop)/location/APP)), state="installed")
+        if exists and files == old["files"]:
+            return
+        token = secrets.token_hex(12)
+        journal["plugin"] = dict(desktop=desktop, location=location, identity=identity, token=token,
+                                 old=old["files"] if exists else None, new=files)
+        save(tx.journal, journal)
+        pending = base/(".mate-new-" + token)
+        backup = base/(".mate-old-" + token)
+        shutil.copytree(source, pending)
+        check_plugin(pending, files)
+        for path in pending.rglob("*"):
+            if path.is_file():
+                with path.open("rb") as f:
+                    os.fsync(f.fileno())
+            else:
+                sync(path)
+        sync(pending)
+        if exists:
+            dest.rename(backup)
+            sync(base)
+        pending.rename(dest)
+        sync(base)
+        check_plugin(dest, files)
+
+
+def reconcile_plugin(tx, j):
+    plan = j["plugin"]
+    token = plan["token"]
+    require(re.fullmatch("[a-f0-9]{24}", token), "Invalid frontend transaction")
+    with plugin_directory(tx.root, plan["desktop"], plan["location"]) as (base, identity):
+        require(plan["identity"] == identity, "Decky plugin root replaced during transaction")
+        pending, backup, active = base/(".mate-new-" + token), base/(".mate-old-" + token), base/APP
+        if j["phase"] == "committed":
+            check_plugin(active, plan["new"])
+            if os.path.lexists(backup):
+                check_plugin(backup, plan["old"], partial=True)
+                shutil.rmtree(backup)
+        else:
+            if os.path.lexists(backup) or plan["old"] is None:
+                if os.path.lexists(active):
+                    check_plugin(active, plan["new"], partial=True)
+                    shutil.rmtree(active)
+                if os.path.lexists(backup):
+                    check_plugin(backup, plan["old"])
+                    backup.rename(active)
+            elif plan["old"] is not None:
+                check_plugin(active, plan["old"])
+            if os.path.lexists(pending):
+                # A power loss can leave a short file inside our random staging
+                # directory. Only remove listed regular files/dirs owned by the
+                # installer inside the pinned administrator-controlled root.
+                st = pending.lstat()
+                require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022,
+                        "Unowned frontend staging directory")
+                for child in pending.rglob("*"):
+                    name = child.relative_to(pending).as_posix()
+                    st = child.lstat()
+                    require(name in plan["new"] and st.st_uid == os.geteuid() and not st.st_mode & 0o022 and
+                            (stat.S_ISDIR(st.st_mode) if plan["new"][name][1] is None else
+                             stat.S_ISREG(st.st_mode) and st.st_nlink == 1), "Unexpected staging residual")
+                shutil.rmtree(pending)
+        sync(base)
+
+
 class Transaction:
     def __init__(self, root, services):
         self.root = root
@@ -448,6 +720,13 @@ class Transaction:
         if not self.journal.exists():
             return
         j = json.loads(self.journal.read_bytes())
+        if "plugin" in j:
+            reconcile_plugin(self, j)
+        if j["phase"] == "frontend":
+            save(self.receipt, j["previous_receipt"])
+            self.journal.unlink()
+            sync(self.state)
+            return
         if j["phase"] == "remove":
             remove_installation(self,j["action"],replay=True)
             return
@@ -513,7 +792,24 @@ class Transaction:
         self.journal.unlink()
         sync(self.state)
 
-    def install(self, bundle, rec, selection, desktop, work, fault=lambda phase: None):
+    def frontend(self, previous, kit, work, location, fault=lambda phase: None, live=False):
+        receipt = dict(previous)
+        before = live_runtime(previous) if live else None
+        journal = dict(phase="frontend", previous_receipt=previous)
+        save(self.journal, journal)
+        try:
+            activate_plugin(self, journal, receipt, previous, kit, work, location)
+            fault("frontend")
+            if live:
+                require(before == live_runtime(previous), "Live service or configuration changed during frontend update")
+            save(self.receipt, receipt)
+            journal["phase"] = "committed"
+            save(self.journal, journal)
+        finally:
+            self.restore()
+        return receipt
+
+    def install(self, bundle, rec, selection, desktop, work, fault=lambda phase: None, kit=None, location=None):
         root = self.root
         prev = current(root)
         previous = json.loads(self.receipt.read_bytes()) if self.receipt.exists() else {}
@@ -526,6 +822,8 @@ class Transaction:
                 home = Path(pwd.getpwnam(desktop).pw_dir) if root == Path("/") else root / "home" / desktop
                 gui = legacy_gui(rooted(root, BASE) / prev, desktop, home)
         if previous:
+            if kit:
+                require(not previous.get("desktop_user") or desktop == previous["desktop_user"], "Different installed desktop identity")
             desktop = previous["desktop_user"] or desktop
             require(prev == "releases/" + previous["source_sha"], "Receipt and active pointer disagree")
         if prior and selection:
@@ -622,6 +920,8 @@ class Transaction:
                                and (not online or states["active"] and all(states["enabled"])))):
             if online:
                 self.system.health()
+            if kit:
+                return self.frontend(previous, kit, work, location, fault)
             return previous
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not device:
@@ -724,6 +1024,13 @@ class Transaction:
                            units=list(UNITS) if device else [], configuration="reconciled" if device else "deferred",
                            retained_releases=previous_inventory, previous_release=prev, historical=migration or previous.get("historical",False),
                            transaction="committed", components={"runtime":rec["source_sha"]})
+            if kit:
+                activate_plugin(self, journal, receipt, previous, kit, work, location)
+                fault("frontend")
+                if online and root == Path("/"):
+                    live_runtime(receipt)
+            else:
+                require(not previous.get("decky"), "Integrated installation requires the matching kit")
             save(self.receipt, receipt)
             journal["phase"] = "committed"
             save(self.journal, journal)
@@ -970,7 +1277,12 @@ def removal_inventory(tx, r, replay=False):
         plugin = r.get("decky")
         if plugin:
             require(plugin["id"] == APP and plugin["created"] is True, "Unrecognized Decky component")
-            tree(home / "homebrew/plugins" / APP, plugin["files"], desktop_uid)
+            if "location" in plugin:
+                with plugin_directory(root,desktop,plugin["location"]) as (_, identity):
+                    require(identity == plugin["directory_identity"], "Replaced Decky root")
+                tree(home / plugin["location"] / APP, plugin["files"], uid)
+            else:
+                tree(home / "homebrew/plugins" / APP, plugin["files"], desktop_uid)
     else:
         require(not r.get("historical_desktop_files") and not r.get("decky"), "Missing desktop owner")
     if not r["device"]:
@@ -1184,6 +1496,16 @@ def repair(tx):
     active = current(tx.root)
     require(active in (None,r["target"]) and contents(release) == r["release_files"],
             "Repair requires an intact installed release and an unambiguous active pointer")
+    plugin = r.get("decky")
+    if plugin and "location" in plugin:
+        with plugin_directory(tx.root,r["desktop_user"],plugin["location"]) as (base, identity):
+            require(identity == plugin["directory_identity"], "Replaced Loader directory")
+            if os.path.lexists(base/APP):
+                check_plugin(base/APP,plugin["files"])
+            else:
+                r["components"]["decky"]["state"] = "absent"
+                save(tx.receipt,r)
+                print("Mate frontend is absent. Use install-frontend with the authenticated kit.")
     if not r["device"]:
         require(not r["integration"] and not any(os.path.lexists(rooted(tx.root,p)) for p in FILES),
                 "Unexpected paired integration in an unpaired installation")
@@ -1305,6 +1627,8 @@ def elevate(args, kit, selection=None):
         argv.append("--yes")
     if args.confirm:
         argv.extend(["--confirm", args.confirm])
+    if args.defer_frontend:
+        argv.append("--defer-frontend")
     if args.development:
         argv.append("--development")
     argv.extend(["--serial", selection["serial"]] if selection else ["--unpaired"])
@@ -1313,17 +1637,18 @@ def elevate(args, kit, selection=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install","finish-pairing","inspect","status","recover","repair","uninstall","purge","dry-run-cleanup","adopt-historical","inspect-historical","menu"), default="install", nargs="?")
+    parser.add_argument("action", choices=("install","finish-pairing","install-frontend","inspect","status","recover","repair","uninstall","purge","dry-run-cleanup","adopt-historical","inspect-historical","menu"), default="install", nargs="?")
     parser.add_argument("--kit", type=Path, required=True)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--serial")
     group.add_argument("--unpaired", action="store_true")
     parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--defer-frontend", action="store_true", help="Explicitly install Mate only")
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--confirm",choices=("purge","uninstall"))
     args = parser.parse_args()
     if args.action == "menu":
-        actions = ("install","finish-pairing","inspect","status","repair","dry-run-cleanup","uninstall","purge","recover")
+        actions = ("install","finish-pairing","install-frontend","inspect","status","repair","dry-run-cleanup","uninstall","purge","recover")
         print("Choose an operation:", ", ".join(actions))
         args.action = input("Operation [install]: ").strip() or "install"
         require(args.action in actions, "Unknown operation")
@@ -1396,16 +1721,57 @@ def main():
     print("Persistent receipt:", tx.receipt, "Active release pointer:", CURRENT)
     if not devices:
         print("Warning: hardware health checks are deferred until the paired Injector is connected.")
+    desktop = os.environ.get("SUDO_USER") if os.geteuid() == 0 else pwd.getpwuid(os.getuid()).pw_name
+    integrated = (kit/"kit.json").exists()
+    location = loader_root(root,desktop) if integrated else None
+    if integrated:
+        print("Decky Loader:", location or "not detected for the selected desktop user")
+        if args.action == "install-frontend":
+            require(location and not args.defer_frontend, "Frontend-only installation requires Decky Loader")
+        elif location is None and not args.defer_frontend and args.action != "inspect":
+            require(not args.yes and input("Install Mate only and defer the frontend? [y/N] ").lower() == "y",
+                    "Frontend deferred only with explicit consent")
+            args.defer_frontend = True
+        if args.defer_frontend:
+            location = None
+    else:
+        require(args.action != "install-frontend", "Frontend installation requires an integrated kit")
+
+    def payload(work):
+        if integrated:
+            meta, archive = integrated_payload(kit, work, key, args.development)
+            return meta, meta["components"]["runtime"], archive
+        rec, archive = authenticate(kit, work, key, args.development)
+        return None, rec, archive
+
     if args.action == "inspect" or os.geteuid() != 0:
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            rec, archive = authenticate(kit, work, key, args.development)
+            meta, rec, archive = payload(work)
             bundle = extract(archive, work, rec["source_sha"])
             run("/lib64/ld-linux-x86-64.so.2", "--list", bundle / "bin" / APP)
             print("Verified candidate", rec["version"], "release directory", BASE / "releases" / rec["source_sha"])
             print("Paired integration paths:", *(str(p) for p in FILES), sep="\n  ")
         if args.action == "inspect":
             return
+    if args.action == "install-frontend":
+        if not args.yes:
+            require(input("Apply the verified frontend to this Loader? [y/N] ").lower() == "y", "Cancelled")
+            args.yes = True
+        if os.geteuid() != 0:
+            elevate(args,kit)
+            return
+        with tx.lock():
+            require(not tx.journal.exists(), "Pending transaction: recover first")
+            with tx.workspace() as work:
+                meta, _, _ = payload(work)
+                previous = read_record(tx.receipt)
+                require(previous["desktop_user"] == desktop and current(root) == previous["target"]
+                        and contents(verified_release(root,previous)) == previous["release_files"],
+                        "Installed runtime or desktop owner differs from receipt")
+                tx.frontend(previous, meta, work, location, live=True)
+        print("Verified Decky frontend installed. Open Gaming Mode and refresh the plugin list.")
+        return
     if not args.yes and not args.serial and not args.unpaired and IDENT.is_file():
         # This is a read-only hint for the wizard. Activation validates both copies.
         fields = dict(line.split("=", 1) for line in IDENT.read_text().splitlines())
@@ -1434,13 +1800,17 @@ def main():
                     "Finish the pending maintenance operation with recover before installing")
         tx.restore()
         with tx.workspace() as work:
-            rec, archive = authenticate(kit, work, key, args.development)
+            meta, rec, archive = payload(work)
             bundle = extract(archive, work, rec["source_sha"])
             run("/lib64/ld-linux-x86-64.so.2", "--list", bundle / "bin" / APP, stdout=subprocess.DEVNULL)
             if args.action == "finish-pairing":
                 require(tx.receipt.is_file() and json.loads(tx.receipt.read_bytes())["runtime_sha256"] == rec["sha256"],
                         "Finish pairing requires the installed runtime kit")
-            result = tx.install(bundle, rec, selection, os.environ.get("SUDO_USER",""), work)
+            result = tx.install(bundle, rec, selection, desktop, work, kit=meta, location=location)
+            if integrated:
+                print("Decky frontend:", result["components"]["decky"]["state"])
+                if location:
+                    print("Installed files verified. Open Gaming Mode to check Loader discovery.")
             print("Installed", result["version"], "paired" if result["device"] else "unpaired; rerun finish-pairing with this kit")
 
 
