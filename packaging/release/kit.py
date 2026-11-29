@@ -25,7 +25,7 @@ NATIVE_NOTICES = {"bundle/licenses/" + n for n in
                   ("GPL-2","GPL-3","Mate-LICENSE","THIRD_PARTY.md","libCEC-LICENSE","libCEC-copyright","p8-LICENSE","p8-copyright")}
 SOURCE_FILES = {"source/mate/" + n for n in (GUIDE, ENTRY, DESKTOP, "LICENSE", "THIRD_PARTY.md",
                 "packaging/release/identity.py", "packaging/linux/debian12/build-bundle.sh",
-                "third_party/libcec/libcec-7.1.1-project-adapter-v1.patch")}
+                "third_party/libcec/libcec-7.1.1-project-adapter-v1.patch", "third_party/libcec/steamos-without-adl.patch")}
 SOURCE_FILES.update("source/mate/third_party/decky-api-1.1.3/" + name for name in
                     ("LICENSE", "package.json", "src/index.ts", "src/types.ts", "src/types.d.ts"))
 SOURCE_FILES.update(("source/libcec/LICENSE.md","source/p8-platform/LICENSE.md"))
@@ -38,6 +38,9 @@ def archive_files(path, required):
         try:
             with tarfile.open(fileobj=proc.stdout,mode="r|") as archive:
                 for entry in archive:
+                    require("src/libcec/platform/adl" not in entry.name and Path(entry.name).name.lower() not in
+                            {"adl_sdk.h","adl_defines.h","adl_structures.h"},
+                            "Historical ADL directory in corresponding source")
                     total += entry.size
                     require(total <= 256*1024**2,"Oversized producer archive")
                     if entry.name in required:

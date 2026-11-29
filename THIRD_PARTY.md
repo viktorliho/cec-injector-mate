@@ -77,6 +77,4 @@ for the outstanding modified-library rebuild and installation review.
 Mate's libCEC patch is maintained by Viktor Liho. Its recorded changes on
 2026-08-08, 2026-08-21 and 2026-08-22 introduce the transaction interface,
 address Philips ActiveSource teardown and limit the OSD name length. The
-upstream source and patch are separate files in the source archive. The Linux
-build includes AMD's historical ADL headers. Their redistribution basis
-requires explicit review before publication.
+upstream source and patch are separate files in the source archive. The SteamOS headless build applies the additional steamos-without-adl.patch and excludes the entire historical ADL directory from the compiler inputs and corresponding source. See [the SteamOS dependency decision](packaging/release/adl-resolution.md). Other libCEC build profiles require independent clearance.

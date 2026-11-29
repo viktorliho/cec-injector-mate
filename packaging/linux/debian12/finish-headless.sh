@@ -9,6 +9,7 @@ Mate commit: $1
 libCEC commit: $2
 p8-platform commit: $3
 Patch SHA-256: $4
+SteamOS ADL exclusion patch SHA-256: $5
 Base image: $base
 libCEC build metadata: UNAME_BIN=OFF
 Compiler: $(c++ --version | head -1)
@@ -38,6 +39,13 @@ python3 -I "$verifier" stage "$bundle"
 python3 -I "$verifier" index "$bundle"
 python3 -I "$verifier" verify "$bundle"
 python3 "$recipe/audit-elf.py" "$bundle" /out
+nm -DC "$bundle/lib/libcec.so.7" > /work/libcec-symbols
+if grep -E 'CADLEdidParser|ADL_Main_Control' /work/libcec-symbols || \
+   grep -aF 'libatiadlxx.so' "$bundle/lib/libcec.so.7" >/dev/null; then
+  echo 'Unexpected ADL implementation in SteamOS libCEC' >&2
+  exit 1
+fi
+grep -Fq 'cec_project_adapter_transaction_v1' /work/libcec-symbols
 # A transitive Qt dependency in a private DSO must fail the closure audit.
 cp -a "$bundle" /work/negative-abi
 cp /work/negative-abi/lib/libp8-platform.so.2 /work/negative-abi/lib/libQt6Test.so.6
@@ -51,7 +59,7 @@ bash "$recipe/../tests/headless-installation.sh" "$bundle"
 # Ship the build inputs separately from the runtime payload.
 mkdir -p /work/source/{mate,libcec,p8-platform}
 git -C /mate archive "$1" | tar -xC /work/source/mate
-git -C /libcec-upstream archive "$2" | tar -xC /work/source/libcec
+git -C /libcec-upstream archive "$2" -- . ':(exclude)src/libcec/platform/adl/**' | tar -xC /work/source/libcec
 git -C /libcec-upstream/src/platform archive "$3" | tar -xC /work/source/p8-platform
 cd /out
 archive() {

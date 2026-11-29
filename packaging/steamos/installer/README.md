@@ -12,17 +12,17 @@ approved backup and cleanup before starting this acceptance run.
 1. Open the project's GitHub Releases page and select the announced RC tag.
    In its SteamOS x86-64 Downloads section choose the integrated installer
    archive. The runtime, frontend and source are already inside.
-2. Before extracting, verify the signed release metadata using the independently
-   authenticated publisher key. Confirm the selected tag, archive filename,
-   byte count and SHA-256 against that metadata. Stop on any mismatch.
-   **First-install gate:** a fresh SteamOS image currently lacks the trusted
-   publisher key and a supported end-user verification entry point. Public RC
-   download instructions must identify the approved verification mechanism
-   before this workflow is offered. Do not run an unverified launcher.
-3. In Dolphin extract the verified archive. Open **CEC Injector Mate → Install
-   Mate.desktop**, choose **install**, check the displayed Injector and Loader
-   directory, and confirm. Use the Desktop account's normal sudo prompt for
-   system integration. Keep the extracted kit for maintenance.
+2. Authenticate verify-first-install.py against its independently obtained digest.
+   From the download directory check the verifier with
+   `printf '%s  verify-first-install.py\n' 'VERIFIER_SHA256' | sha256sum --check --strict -`.
+   Replace VERIFIER_SHA256 with the independently supplied value. Stop unless
+   the result is OK. The reviewed verifier can then be run with
+   `/usr/bin/python3 -I ./verify-first-install.py --key publisher.pem --fingerprint KEY_DER_SHA256 --install ./EXACT_INSTALLER_FILENAME`.
+   Substitute the independent key fingerprint and the announced archive name.
+   A public RC requires approved fingerprints and an independently distributed procedure.
+3. Run the verified bootstrap with --install. After signature and component checks,
+   confirm key enrollment. In the authenticated wizard choose **install**, review
+   the Injector and Loader directory and authorize system integration.
 4. When the installer reports paired runtime and installed frontend, return to
    Gaming Mode. Open Quick Access → Decky → CEC Injector Mate. Check connection,
    API compatibility and Wake status. In Settings review the current policy,
@@ -54,8 +54,7 @@ Confirm its version and source_sha equal the top-level values, and its filename
 matches the archive. Run `sha256sum -- *.tar.zst` in a directory containing
 only this installer archive and compare the complete digest to the entry.
 A missing trust anchor, bad signature or different checksum ends installation.
-A future supported bootstrap must arrange the verified key for the privileged
-installer without asking end users to configure system files.
+The authenticated first-install verifier performs enrollment. The production fingerprint awaits approval.
 
 ## Desktop workflow
 

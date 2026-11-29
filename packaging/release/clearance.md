@@ -1,5 +1,7 @@
 # M17F2 redistribution decision record
 
+**M17F3 update.** The ADL findings below describe M17F2. Option A has since removed these files from the SteamOS candidate. See [the resolution and evidence contract](adl-resolution.md). The overall decision remains open.
+
 **Decision requested from the publisher. Keep license-clearance closed.**
 Evaluate GPLv3 conveyance of the linked Linux combination, retaining Apache-2.0
 on Mate source. Device is an independently licensed Apache-2.0 project and its
@@ -22,7 +24,7 @@ and sources. A final decision must identify the signed RC digests and reviewer.
 - [x] Distinguish original source licensing from the proposed terms on the combination.
 - [x] Inspect pinned upstream terms, actual linked objects, headers, shipped texts and frontend dependency notices.
 - [x] Identify the dated project changes and include Decky API preferred source in subsequent source archives.
-- [ ] Resolve AMD provenance for **both** compiled use and source redistribution. Review other ancillary material if conveying the full upstream trees.
+- [x] Exclude historical AMD material from SteamOS compiled use and corresponding source. Review remaining ancillary material for the final offering.
 - [ ] Demonstrate recipient rebuild/relink from the offered materials. The official recipes currently check Git revisions/clean trees; a bare extraction is insufficient for those exact commands. Use the documented pinned checkouts for reference builds. Verify a modified build and installation under a recipient-controlled key on a disposable system.
 - [ ] Decide applicability of GPLv3 §§4–6, including Installation Information for any User Product transaction, continued equivalent source access and prominent notices/date on modified works. Review the LGPL frontend obligation separately.
 - [ ] Record authorized terms for the linked binary in distribution notices after the decision. Archive immutable matching source with every binary offering and record clearance for its exact digests.

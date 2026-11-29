@@ -5,6 +5,7 @@ readonly device_commit=55fc7e6780e35cd5e636d140049ef68e99ad6950
 readonly libcec_commit=3519af0715e654c43382423d843ad658f2e01cb4
 readonly p8_commit=2748be52ae27e6007ef548b697d4a03ff7de4291
 readonly patch_sha=2f7eb96e157735be3ea9a64cb933a61ad48e95887cdf5d3a701a98ee73fc4c2f
+readonly adl_patch_sha=f765ffab27ac661e3176dd528122ab4ce1ee27450145d65dabf82bd6ff71da6a
 readonly source_epoch=${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH is required}
 
 case ${BUNDLE_PROFILE:-gui} in
@@ -36,6 +37,14 @@ mkdir -p /work/libcec/src/platform
 git -C /libcec-upstream/src/platform archive "$p8_commit" | tar -x -C /work/libcec/src/platform
 git -C /work/libcec apply /mate/third_party/libcec/libcec-7.1.1-project-adapter-v1.patch
 
+if test "$gui" = OFF; then
+  adl_patch=/mate/third_party/libcec/steamos-without-adl.patch
+  echo "$adl_patch_sha  $adl_patch" | sha256sum -c -
+  git -C /work/libcec apply "$adl_patch"
+  # Building with the directory physically absent catches transitive includes.
+  rm -r /work/libcec/src/libcec/platform/adl
+fi
+
 cmake -S /work/libcec/src/platform -B /work/p8-build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX=/work/prefix -DBUILD_SHARED_LIBS=ON
 cmake --build /work/p8-build --parallel
@@ -65,7 +74,7 @@ patchelf --set-rpath '$ORIGIN/../lib' /out/bundle/bin/cec-injector-mate
 patchelf --set-rpath '$ORIGIN' /out/bundle/lib/libcec.so.7
 
 if test "$gui" = OFF; then
-  /mate/packaging/linux/debian12/finish-headless.sh "$mate_commit" "$libcec_commit" "$p8_commit" "$patch_sha"
+  /mate/packaging/linux/debian12/finish-headless.sh "$mate_commit" "$libcec_commit" "$p8_commit" "$patch_sha" "$adl_patch_sha"
   exit
 fi
 install -m 0755 /work/mate-build/applications/gui/cec-injector-mate-gui /out/bundle/bin/

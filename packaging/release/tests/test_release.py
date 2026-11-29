@@ -142,6 +142,16 @@ class AssemblyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.build()
 
+    def test_source_rejects_historical_adl(self):
+        from kit import archive_files
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf,mode="w") as archive:
+            archive.addfile(tarfile.TarInfo("source/libcec/src/libcec/platform/adl/adl_sdk.h"))
+        path = self.root/"foreign-source.tar.zst"
+        path.write_bytes(subprocess.check_output(["zstd","-qc"],input=buf.getvalue()))
+        with self.assertRaisesRegex(ValueError,"Historical ADL"):
+            archive_files(path,set())
+
     def test_missing_evidence(self):
         self.evidence.clear()
         with self.assertRaises(KeyError):

@@ -21,9 +21,7 @@ machine export its public key and compare DER fingerprints. Sign a challenge
 with the recovered key and verify it with the independently retained public key.
 Only after owner approval commit the public PEM at packaging/release/trust/publisher.pem.
 Establish a supported first-install enrollment of that same key at
-/var/lib/cec-injector-mate-installer-trust/publisher.pem. The current clean-OS
-installer requires this file to exist; the normal user workflow is blocked until
-trusted enrollment and pre-execution archive verification are available.
+/var/lib/cec-injector-mate-installer-trust/publisher.pem. The verified first-install helper enrolls this anchor. Its production fingerprint and independent distribution channel require approval. See [first-install trust](first-install-trust.md).
 
 ## Sign and promote one immutable set of bytes
 
