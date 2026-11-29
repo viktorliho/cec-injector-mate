@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import zipfile
 
+import desktop
+
 from identity import checkout, product
 
 CATALOG = Path(__file__).with_name("distributions.json")
@@ -52,7 +54,7 @@ def stream_hash(handle):
 
 
 def safe_name(name):
-    require(isinstance(name, str) and SAFE.fullmatch(name) and name not in RESERVED,
+    require(isinstance(name, str) and SAFE.fullmatch(name) and name not in RESERVED and name != desktop.NAME,
             f"unsafe or reserved name: {name}")
     return name
 
@@ -157,7 +159,7 @@ def stage_headless(build, identity):
         (target / (name + ".record.json")).write_bytes(canonical(meta))
 
 
-def notes(identity, rows, artifacts, editorial):
+def notes(identity, rows, artifacts, editorial, standalone=True):
     parts = [f"# CEC Injector Mate {identity['version']}", "## Highlights", editorial["Highlights"],
              "## Distributions", ", ".join(f"{r['platform']} {r['architecture']} ({r['status']})" for r in rows),
              "## Downloads"]
@@ -168,18 +170,21 @@ def notes(identity, rows, artifacts, editorial):
                if identity["tag"] else "./")
         primary = files[row["primary"]]
         parts.extend([f"### {row['platform']} {row['architecture']}", row["requirements"],
-                      f"[Download the integrated kit]({url}{primary})",
+                      (f"[Install Mate in Desktop Mode]({url}{desktop.NAME})" if standalone and row["id"] == "steamos-x86_64-decky"
+                       else f"[Download the integrated kit]({url}{primary})"),
                       f"[Installation and removal guide]({url}{guide})",
-                      "Maintenance and source files: " + ", ".join(f"[{n}]({url}{n})" for n in files.values() if n not in (primary, guide))])
-    parts.extend(["## Verification", "Verify release.sig over release.json using the independently trusted Mate key. Check the kit digest before launching the installer."])
+                      "Maintenance and source files: " + ", ".join(f"[{n}]({url}{n})" for n in files.values() if n != guide and (n != primary or row["id"] == "steamos-x86_64-decky"))])
+    parts.extend(["## Verification", "Download the SteamOS installer from this official release. It checks the embedded kit before requesting administrative access. Advanced users can verify release.sig and SHA256SUMS separately."])
     for section in SECTIONS[1:]:
         parts.extend(["## " + section, editorial[section]])
     return "\n\n".join(parts) + "\n"
 
 
-def validate_evidence(identity, rows, artifacts, evidence):
+def validate_evidence(identity, rows, artifacts, evidence, launcher_digest=None):
     for row in rows:
         expected_files = {a["filename"]: a["sha256"] for a in artifacts if a["distribution"] == row["id"]}
+        if row["id"] == "steamos-x86_64-decky" and launcher_digest:
+            expected_files[desktop.NAME] = launcher_digest
         result = evidence[row["id"]]
         require(result["source_sha"] == identity["source_sha"] and result["artifacts"] == expected_files,
                 "evidence refers to different source or bytes")
@@ -192,10 +197,11 @@ def validate_evidence(identity, rows, artifacts, evidence):
         require(not missing, "missing successful checks: " + ", ".join(missing))
 
 
-def assemble(identity, catalog, inputs, output, previous):
+def assemble(identity, catalog, inputs, output, previous, publisher=None):
     rows = rows_for(catalog, identity, previous)
     require(not output.exists(), "assembly output must be new")
     artifacts = []
+    launcher_digest = None
     # Validate every build receipt against the actual bytes before accepting evidence.
     for row in rows:
         for role, pattern in row["components"].items():
@@ -209,10 +215,17 @@ def assemble(identity, catalog, inputs, output, previous):
             artifacts.append(expected)
         if row["id"] == "steamos-x86_64-decky":
             from kit import verify_integrated
-            verify_integrated(inputs,row,artifacts,identity)
+            verify_integrated(inputs,row,artifacts,identity,publisher)
+            if identity["tag"] or publisher:
+                require(publisher is not None, "publisher key required for a release installer")
+                archive = next(a for a in artifacts if a["component"] == "installer" and a["distribution"] == row["id"])
+                launcher = regular(inputs / desktop.NAME)
+                require(launcher.read_bytes() == desktop.render(inputs/archive["filename"], publisher, identity, row, artifacts),
+                        "installer launcher differs from reviewed components")
+                launcher_digest = digest(launcher)
     artifacts.sort(key=lambda a: a["filename"])
     evidence = load(regular(inputs / "evidence.json"))
-    validate_evidence(identity, rows, artifacts, evidence)
+    validate_evidence(identity, rows, artifacts, evidence, launcher_digest)
     editorial = load(regular(inputs / "editorial.json"))
     require(all(nonempty(editorial.get(k)) for k in SECTIONS), "incomplete release notes")
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
@@ -222,11 +235,20 @@ def assemble(identity, catalog, inputs, output, previous):
             path = stage / a["filename"]
             shutil.copyfile(inputs / path.name, path)
             require(digest(path) == a["sha256"], "artifact changed during assembly")
-        (stage / "release-notes.md").write_text(notes(identity, rows, artifacts, editorial), encoding="utf-8")
+        (stage / "release-notes.md").write_text(notes(identity, rows, artifacts, editorial, standalone=bool(launcher_digest)), encoding="utf-8")
         checksums = "".join(f"{a['sha256']}  {a['filename']}\n" for a in artifacts)
+        auxiliary = {"release-notes.md": digest(stage / "release-notes.md")}
+        if launcher_digest:
+            launcher = stage / desktop.NAME
+            shutil.copyfile(inputs / desktop.NAME, launcher)
+            launcher.chmod(0o755)
+            require(digest(launcher) == launcher_digest, "installer launcher changed during assembly")
+            auxiliary[desktop.NAME] = launcher_digest
+            checksums += f"{launcher_digest}  {desktop.NAME}\n"
         (stage / "SHA256SUMS").write_text(checksums, encoding="ascii")
+        auxiliary["SHA256SUMS"] = digest(stage / "SHA256SUMS")
         metadata = {"schema": 1, **identity, "distributions": rows, "artifacts": artifacts,
-                    "evidence": evidence, "auxiliary": {n: digest(stage / n) for n in ("release-notes.md", "SHA256SUMS")}}
+                    "evidence": evidence, "auxiliary": auxiliary}
         (stage / "release.json").write_bytes(canonical(metadata))
         stage.rename(output)
 
@@ -253,11 +275,15 @@ def verify(folder, key):
         expected.add(name)
         path = regular(folder / name)
         require(path.stat().st_size == asset["size"] and digest(path) == asset["sha256"], f"invalid {name}")
-    require(set(release["auxiliary"]) == {"SHA256SUMS", "release-notes.md"}, "incomplete metadata")
+    auxiliary = {"SHA256SUMS", "release-notes.md"}
+    if any(row["id"] == "steamos-x86_64-decky" for row in release["distributions"]):
+        auxiliary.add(desktop.NAME)
+        expected.add(desktop.NAME)
+    require(set(release["auxiliary"]) == auxiliary, "incomplete metadata")
     for name, sha in release["auxiliary"].items():
         require(digest(regular(folder / name)) == sha, f"modified {name}")
     require({p.name for p in folder.iterdir()} == expected, "unexpected release assets")
-    validate_evidence(identity, release["distributions"], release["artifacts"], release["evidence"])
+    validate_evidence(identity, release["distributions"], release["artifacts"], release["evidence"], release["auxiliary"].get(desktop.NAME))
     for row in release["distributions"]:
         if row["id"] == "steamos-x86_64-decky":
             from kit import verify_integrated
@@ -294,7 +320,8 @@ def main():
             prior = verify(args.previous, args.trusted_key)
             require(prior["channel"] == "stable", "signed baseline must be a stable release")
             previous = prior["distributions"]
-        assemble(checkout(args.tag), load(CATALOG), args.inputs, args.output, previous)
+        assemble(checkout(args.tag), load(CATALOG), args.inputs, args.output, previous,
+                 Path(__file__).parent/"trust/publisher.pem" if args.tag else None)
 
 
 if __name__ == "__main__":

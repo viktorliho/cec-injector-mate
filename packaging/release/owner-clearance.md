@@ -18,6 +18,8 @@ All four downloaded Actions ZIPs matched their GitHub SHA-256 digests. Embedded 
 
 ## Final decision for the exact offering
 
+For M17F5 and subsequent SteamOS releases also attach the filename, size and SHA-256 of Install-Mate.desktop. Match this sixth file to the private installation, evidence artifact map and signed auxiliary digest.
+
 Keep the completed record outside the tagged source and archives it identifies. Archive it with the release review. This avoids making the approval change the bytes being approved.
 
 | Required entry | RC disposition |
@@ -29,4 +31,4 @@ Keep the completed record outside the tagged source and archives it identifies. 
 | Technical attachments | Retain the exact libCEC and p8-platform pins, both patch digests, ADL absence, wheel/lock identities, copyright texts, and recipient-controlled build/reinstall results. [Recipient instructions](recipient-build.md) |
 | Decision and evidence reference | Owner name, UTC date, explicit approve/defer/reject, conditions, immutable record identifier and attachment digest. **No approval recorded.** |
 
-Recommended decision text after review: “I approve GPLv3 conveyance of the linked SteamOS binary distribution for the attached five exact artifacts of [tag] at [SHA], subject to [conditions]. The attached findings record the applicable source, installation and relinking obligations.” A changed asset, source revision, notice or unresolved condition reopens review. Only then may the accountable operator record a successful license-clearance check for that artifact map. The final outer release signature follows evidence assembly.
+Recommended decision text after review: “I approve GPLv3 conveyance of the linked SteamOS binary distribution for the attached exact artifacts including the standalone desktop installer of [tag] at [SHA], subject to [conditions]. The attached findings record the applicable source, installation and relinking obligations.” A changed asset, source revision, notice or unresolved condition reopens review. Only then may the accountable operator record a successful license-clearance check for that artifact map. The final outer release signature follows evidence assembly.

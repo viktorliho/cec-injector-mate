@@ -60,6 +60,10 @@ class AssemblyTests(unittest.TestCase):
         self.identity = product("0.1.0-rc.1", "a" * 40, "v0.1.0-rc.1")
         self.evidence = {}
         self.previous = []
+        self.publisher = self.root/"fixture-public.pem"
+        self.key = self.root/"fixture-private.pem"
+        subprocess.run(["openssl","genpkey","-algorithm","ED25519","-out",self.key],check=True)
+        subprocess.run(["openssl","pkey","-in",self.key,"-pubout","-out",self.publisher],check=True)
         self.populate(self.row)
         self.editorial = dict.fromkeys(SECTIONS, "Synthetic test text.")
 
@@ -99,6 +103,13 @@ class AssemblyTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                 out = Path(tmp)/"kit"
                 build_kit(self.inputs,self.inputs,out,self.identity)
+                subprocess.run(["tar","--zstd","-xf",next(out.glob("*.tar.zst")),"-C",tmp],check=True)
+                kit = Path(tmp)/"CEC Injector Mate"
+                for item in ("kit.json","mate-install.py"):
+                    subprocess.run(["openssl","pkeyutl","-sign","-rawin","-inkey",self.key,
+                                    "-in",kit/item,"-out",kit/(item+".sig")],check=True)
+                out = Path(tmp)/"signed"
+                build_kit(self.inputs,self.inputs,out,self.identity,kit,self.publisher)
                 for file in out.iterdir():
                     file.replace(self.inputs/file.name)
                     if not file.name.endswith(".record.json"):
@@ -110,7 +121,7 @@ class AssemblyTests(unittest.TestCase):
     def build(self):
         (self.inputs / "evidence.json").write_bytes(canonical(self.evidence))
         (self.inputs / "editorial.json").write_bytes(canonical(self.editorial))
-        assemble(self.identity, self.catalog, self.inputs, self.output, self.previous)
+        assemble(self.identity, self.catalog, self.inputs, self.output, self.previous, self.publisher)
 
     def path(self, role):
         return self.inputs / self.row["components"][role].replace("{version}", self.identity["version"])
@@ -137,6 +148,15 @@ class AssemblyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "embedded Decky product mismatch"):
             verify_decky_identity(self.path("decky"), dict(self.identity, source_sha="f" * 40))
 
+    def test_primary_launcher_required_and_bound_to_inputs(self):
+        launcher = self.inputs/"Install-Mate.desktop"
+        launcher.unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            self.build()
+        launcher.write_bytes(b"unexpected launcher")
+        with self.assertRaisesRegex(ValueError, "launcher differs"):
+            self.build()
+
     def test_changed_archive(self):
         self.path("installer").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
@@ -159,7 +179,7 @@ class AssemblyTests(unittest.TestCase):
         for channel in ("candidate", "stable"):
             with self.subTest(channel=channel), self.assertRaises(ValueError) as failed:
                 validate_evidence(dict(self.identity, channel=channel), [row], [], results)
-            for gate in ("license-clearance", "decky-live-authorization", "clean-install-repair-purge"):
+            for gate in ("license-clearance", "decky-live-authorization", "clean-install-repair-purge", "private-steamos-qualification"):
                 self.assertIn(gate, str(failed.exception))
             self.assertEqual("m17g-hardware-acceptance" in str(failed.exception), channel == "stable")
 
@@ -238,6 +258,8 @@ class AssemblyTests(unittest.TestCase):
         for file in signed.iterdir():
             file.replace(self.inputs/file.name)
         asset = self.path("installer")
+        self.publisher = public
+        self.evidence[self.row["id"]]["artifacts"]["Install-Mate.desktop"] = digest(self.inputs/"Install-Mate.desktop")
         self.evidence[self.row["id"]]["artifacts"][asset.name] = digest(asset)
         self.build()
         original = digest(self.output / "release.json")

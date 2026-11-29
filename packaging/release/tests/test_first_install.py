@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import shlex
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import desktop
 from identity import product
 from release import canonical, load, CATALOG
 
@@ -115,6 +117,21 @@ class Bootstrap(unittest.TestCase):
             with patch("builtins.input", return_value="y"):
                 verify.main()
             self.assertEqual(events, ["enroll", "wizard"])
+
+    def test_offline_desktop_entry_and_tampering(self):
+        launcher = self.base / desktop.NAME
+        args = (self.archive, self.pub, self.identity, self.row, list(self.records.values()))
+        data = desktop.render(*args)
+        self.assertEqual(data, desktop.render(*args))
+        launcher.write_bytes(data)
+        line, = [line for line in data.decode().splitlines() if line.startswith("Exec=")]
+        argv = shlex.split(line.removeprefix("Exec="))
+        self.assertEqual(argv.pop(), "%k")
+        argv.extend([str(launcher), "--verify-only"])
+        result = subprocess.run(argv, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launcher.write_bytes(data[:-6] + b"AAAA\n")
+        self.assertNotEqual(subprocess.run(argv,capture_output=True).returncode, 0)
 
     def test_identity_and_fingerprint(self):
         with self.assertRaises(ValueError): self.check(fp="0"*64)

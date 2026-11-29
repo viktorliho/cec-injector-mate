@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 
+import desktop
 from identity import ROOT, checkout
 from release import CATALOG, canonical, load, record, regular, require, stream_hash, unique, verify_decky_identity, verify_signature
 
@@ -24,7 +25,8 @@ DESKTOP = "packaging/steamos/installer/Install Mate.desktop"
 NATIVE_NOTICES = {"bundle/licenses/" + n for n in
                   ("GPL-2","GPL-3","Mate-LICENSE","THIRD_PARTY.md","libCEC-LICENSE","libCEC-copyright","p8-LICENSE","p8-copyright")}
 SOURCE_FILES = {"source/mate/" + n for n in (GUIDE, ENTRY, DESKTOP, "LICENSE", "THIRD_PARTY.md",
-                "packaging/release/identity.py", "packaging/linux/debian12/build-bundle.sh",
+                "packaging/release/desktop.py", "packaging/steamos/installer/desktop-entry.py",
+                "packaging/steamos/installer/verify-first-install.py", "packaging/release/identity.py", "packaging/linux/debian12/build-bundle.sh",
                 "third_party/libcec/libcec-7.1.1-project-adapter-v1.patch", "third_party/libcec/steamos-without-adl.patch")}
 SOURCE_FILES.update("source/mate/third_party/decky-api-1.1.3/" + name for name in
                     ("LICENSE", "package.json", "src/index.ts", "src/types.ts", "src/types.d.ts"))
@@ -130,7 +132,7 @@ def verify_integrated(folder, row, records, identity, key=None):
                     verify_signature(Path(tmp)/name,Path(tmp)/(name+".sig"),key)
 
 
-def build(native, frontend, output, identity, signatures=None, key=None):
+def build(native, frontend, output, identity, signatures=None, key=None, signing_key=None):
     row = next(r for r in load(CATALOG)["distributions"] if r["id"] == DIST)
     names = {role: pattern.format(**identity) for role, pattern in row["components"].items()}
     assets = {}
@@ -169,12 +171,17 @@ def build(native, frontend, output, identity, signatures=None, key=None):
     inventory = dict(schema=1, **identity, distribution=DIST, compatibility=row["compatibility"],
                      components=components, files={n: hashlib.sha256(b).hexdigest() for n,b in assets.items()})
     assets["kit.json"] = canonical(inventory)
-    if signatures:
+    if signatures or signing_key:
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("kit.json","mate-install.py"):
                 message = Path(tmp)/name
                 message.write_bytes(assets[name])
-                signature = signatures/(name + ".sig")
+                if signing_key:
+                    signature = message.with_suffix(".sig")
+                    subprocess.run(["openssl","pkeyutl","-sign","-rawin","-inkey",signing_key,
+                                    "-in",message,"-out",signature],check=True)
+                else:
+                    signature = signatures/(name + ".sig")
                 verify_signature(message, signature, key)
                 assets[name + ".sig"] = signature.read_bytes()
     provenance = {"recipe": "packaging/release/kit.py", "inputs": {role: r["sha256"] for role,r in components.items()}}
@@ -190,9 +197,16 @@ def build(native, frontend, output, identity, signatures=None, key=None):
                 archive.addfile(item, io.BytesIO(data))
         subprocess.run(["zstd", "-q", "-19", "-T1", Path(tmp)/"kit.tar", "-o", stage/names["installer"]], check=True)
         (stage/names["guide"]).write_bytes(guide)
+        records = list(components.values())
         for role in ("installer", "guide"):
             path = stage/names[role]
-            (stage/(path.name + ".record.json")).write_bytes(canonical(record(path, identity, DIST, role, provenance)))
+            receipt = record(path, identity, DIST, role, provenance)
+            records.append(receipt)
+            (stage/(path.name + ".record.json")).write_bytes(canonical(receipt))
+        if signatures or signing_key:
+            launcher = stage / desktop.NAME
+            launcher.write_bytes(desktop.render(stage / names["installer"], key, identity, row, records))
+            launcher.chmod(0o755)
         stage.rename(output)
 
 
@@ -201,11 +215,13 @@ if __name__ == "__main__":
     for argument in ("native", "frontend", "output"):
         parser.add_argument(argument, type=Path)
     parser.add_argument("--tag")
-    parser.add_argument("--signatures", type=Path)
+    signing = parser.add_mutually_exclusive_group()
+    signing.add_argument("--signatures", type=Path)
+    signing.add_argument("--sign-with", type=Path, help="Local maintainer key; never supplied to CI")
     parser.add_argument("--trusted-key", type=Path)
     args = parser.parse_args()
-    if bool(args.signatures) != bool(args.trusted_key):
+    if bool(args.signatures or args.sign_with) != bool(args.trusted_key):
         parser.error("Signatures require an independently trusted verification key")
     if subprocess.check_output(["git","status","--porcelain"], cwd=ROOT):
         parser.error("Assemble product components from a clean checkout")
-    build(args.native, args.frontend, args.output, checkout(args.tag), args.signatures, args.trusted_key)
+    build(args.native, args.frontend, args.output, checkout(args.tag), args.signatures, args.trusted_key, args.sign_with)

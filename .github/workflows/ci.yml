@@ -2,6 +2,13 @@ name: CI
 
 on:
   workflow_call:
+    inputs:
+      inventory_signature:
+        type: string
+        default: ''
+      entry_signature:
+        type: string
+        default: ''
   push:
     branches: [main]
   pull_request:
@@ -457,8 +464,8 @@ jobs:
           path: build/decky
       - name: Assemble and compare isolated offline kits
         env:
-          INVENTORY_SIGNATURE: ${{ vars.MATE_KIT_INVENTORY_SIGNATURE }}
-          ENTRY_SIGNATURE: ${{ vars.MATE_KIT_ENTRY_SIGNATURE }}
+          INVENTORY_SIGNATURE: ${{ inputs.inventory_signature }}
+          ENTRY_SIGNATURE: ${{ inputs.entry_signature }}
         run: |
           args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
@@ -474,6 +481,28 @@ jobs:
           diff -qr build/first build/second
           MATE_TEST_COMPONENTS=build/native/components MATE_TEST_KIT=build/first \
             python3 -B -m unittest discover -s packaging/steamos/installer/tests -v
+      - name: Smoke-test the standalone desktop installer with a disposable key
+        if: github.ref_type != 'tag'
+        run: |
+          set -euo pipefail
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$keydir/test.pem"
+          openssl pkey -in "$keydir/test.pem" -pubout -out "$keydir/public.pem"
+          for attempt in launcher1 launcher2; do
+            python3 -B packaging/release/kit.py build/native/components build/decky "build/$attempt" \
+              --sign-with "$keydir/test.pem" --trusted-key "$keydir/public.pem"
+          done
+          diff -qr build/launcher1 build/launcher2
+          python3 -I - <<'PYTEST'
+          from pathlib import Path
+          import shlex, subprocess
+          path = Path("build/launcher1/Install-Mate.desktop").resolve()
+          line, = [s for s in path.read_text().splitlines() if s.startswith("Exec=")]
+          argv = shlex.split(line[5:])
+          assert argv.pop() == "%k"
+          subprocess.run([*argv, path, "--verify-only"], check=True)
+          PYTEST
       - name: Test the extracted kit offline in a clean runtime
         run: |
           docker build -t mate-kit-smoke - <<'DOCKER'

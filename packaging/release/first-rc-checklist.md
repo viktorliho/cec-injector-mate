@@ -1,14 +1,35 @@
-# Owner checklist for the first SteamOS RC
+# First SteamOS candidate
 
-| Order | Decision or action | Evidence required to advance |
-|---|---|---|
-| 1. Choose custodians and channels | Name the signing and recovery custodians, two offline media, primary independent URL and backup authentication procedure. Decide passphrase recovery and approve the offline key ceremony explicitly. | Completed [signing and trust decision](owner-trust.md), followed by two successful restore drills. |
-| 2. Enroll the public identity | Approve the public PEM and DER pin for source review. Approve protected product tags and independent reviewers for mate-production-release. Keep the private key offline. | Verify workflow permissions and independent channel control. Finalize verifier bytes and distribute their SHA-256 outside GitHub with the key fingerprint. |
-| 3. Freeze a candidate | Review the RC version and notices, authorize a product tag separately and verify it resolves to the reviewed commit. Run complete CI. Rebuild and inspect exact matching source, runtime, frontend, entry and kit inventory. | Successful jobs and independent byte comparisons. Sign the reviewed kit.json and mate-install.py offline; assemble the final kit using only detached signatures. |
-| 4. Decide legal clearance | Complete the [exact-artifact decision record](owner-clearance.md) for the final signed-inner kit and four companion assets. | Explicit owner decision and immutable evidence reference tied to those five digests. Any change requires a new assessment. |
-| 5. Qualify before public RC | Designate a separate approved test system or authorize a private rehearsal. Demonstrate clean install/repair/purge, compatible inventory, real unprivileged Loader write and denial for an unrelated same-UID process without other authorization. | Real dated results bound to the exact candidate. The daily driver remains reserved for the post-download test unless the owner explicitly changes the plan. |
-| 6. Sign and release | Assemble in dry-run mode with reviewed evidence and editorial. Verify the Downloads section, guide, individual digests and independently recomputed release.json. Explicitly approve signing those bytes offline, then separately approve protected publication. | Verified detached release.sig and successful first-install check against the approved pin. Read back all published bytes. Retain metadata, source, approvals and fallback. |
-| 7. M17G1 historical cleanup | Before changing the daily driver, verify the 97-file/eight-release catalog, account provenance and unrelated plugins again. Capture protected configuration, identity, integration and metadata to restricted off-target storage; actually restore and compare in a disposable root. | Owner approves the specific host, catalog, exceptions and rollback point. Inspect the historical plan, authorize adoption, review dry-run cleanup and obtain separate purge and reboot authorization. Release-only backups and file hashes cannot restore the settings. |
-| 8. M17G2 user acceptance | After clean reboot and absence verification, the user downloads the public RC, verifies and installs offline, checks Gaming Mode settings and authorization, real CEC, remote control, suspend/resume and Wake, removal and clean reinstall. | Controller and hardware observations, configuration preservation and no unexplained residue. Stable also requires the full M17G matrix and a real SteamOS image update. |
+1. Approve one publisher key, commit the public PEM, review release notices and freeze the intended RC version and source. A local candidate tag requires separate owner authorization. Build the headless/source and Decky components at that exact tag using the controlled CI recipes. Leave development builds untagged.
+2. Prepare a **private qualification installer** on the maintainer's workstation before release assembly or public upload. From the clean tagged checkout run the command below with a fresh output directory. Inspect the receipts, source, expected entry point and candidate version before signing. Keep the six file digests (five component records plus Install-Mate.desktop), signatures, tagged SHA and installer bytes. Repeat the build or regenerate with the detached signatures and compare.
+3. Complete the [exact-artifact license decision](owner-clearance.md). Retain Apache-2.0 on original source, evaluate the combined binary under GPLv3, preserve ADL exclusion, notices, corresponding source and recipient-controlled installation. Obtain explicit owner clearance for public conveyance of these exact bytes.
+4. Verify the old daily driver's backup off-host. Restore the protected settings, pairing, integration and recorded metadata into a disposable root and compare. Refresh the eight-release/97-file inventory. Obtain specific owner approval before historical adoption, purge and reboot. Confirm absence and preservation of unrelated plugins and Valve integration. [Host runbook](rc-preflight.md)
+5. Transfer the exact private launcher locally. The owner opens it manually in Desktop Mode, accepts the plan and verifies the paired daemon and Decky UI. Record clean installation, repair and purge, matched inventory, real unprivileged Decky authorization and same-UID denial. For private-steamos-qualification record manual Desktop installation, Gaming Mode status/settings, remote input, one confirmed TV action and suspend/resume/Wake results on the paired hardware under separate authorization. Reinstall as needed for acceptance. Record failures; a rebuilt candidate needs fresh evidence for changed bytes.
+6. Public RC requires successful CI, clean-install/repair/purge, component inventory, license clearance and real Decky authorization on these bytes. Publish only after private qualification. No public download is needed to create or run the private installer. After publication smoke-test the actual download. Stable v0.1.0 additionally requires supported status and the full M17G hardware matrix, including atomic OS update, suspend/resume, physical wake, rollback and clean reinstall. Bind evidence to the stable build's exact source and assets.
 
-The next owner decision is step 1. License evidence, hardware evidence and destructive cleanup authorization belong to separate records. [Host and acceptance runbook](rc-preflight.md).
+## Maintainer commands
+
+```sh
+python3 -B packaging/release/kit.py "$NATIVE_COMPONENTS" "$DECKY_COMPONENTS" "$OUT" \
+  --tag "$TAG" --sign-with "$PRIVATE_KEY" --trusted-key packaging/release/trust/publisher.pem
+```
+
+OUT contains Install-Mate.desktop and the matching signed archive and guide.
+Signatures are deterministic for identical bytes and key. Use the archive's
+CEC Injector Mate/kit.json.sig and mate-install.py.sig as base64 values for the
+workflow_dispatch signatures_json fields inventory and entry. Build on the
+qualified tag. Supply editorial_json and evidence_json with references and the
+six exact digests, then dispatch with publish=false. Compare the resulting
+release.json, release notes, digests and launcher with the qualification set.
+Only after approval sign the final canonical manifest:
+
+```sh
+openssl pkeyutl -sign -rawin -inkey "$PRIVATE_KEY" -in release.json -out release.sig
+openssl pkeyutl -verify -rawin -pubin -inkey publisher.pem -in release.json -sigfile release.sig
+openssl base64 -A -in release.sig
+```
+
+Add the last output as signatures_json.release and dispatch on the same tag
+with publish=true and the same reviewed inputs. The protected job validates
+the signature against the approved public key. Ordinary CI and tag creation
+cannot publish a release.

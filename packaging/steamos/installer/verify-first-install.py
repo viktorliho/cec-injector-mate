@@ -15,8 +15,6 @@ import tempfile
 
 APP = "cec-injector-mate"
 DIST = "steamos-x86_64-decky"
-# Replacing this value requires the publisher's separate trust/custody approval.
-PUBLISHER_FINGERPRINT = None
 KEY_PREFIX = bytes.fromhex("302a300506032b6570032100")  # DER SubjectPublicKeyInfo, Ed25519
 OPENSSL = "/usr/bin/openssl"
 ZSTD = "/usr/bin/zstd"
@@ -70,19 +68,24 @@ def metadata(path):
 
 def verify(downloads, archive, key, fingerprint, stage, development):
     prerequisites()
-    require(re.fullmatch("[0-9a-f]{64}",fingerprint) and
-            (development or fingerprint == PUBLISHER_FINGERPRINT), "Publisher fingerprint unavailable or unapproved")
     public = stage/"key.pem"
     copy_input(key, public, 8192)
+    check_key(public, fingerprint)
+    for n,limit in (("release.json",1024**2),("release.sig",64)):
+        copy_input(downloads/n,stage/n,limit)
+    signed(stage/"release.json",stage/"release.sig",public)
+    return verify_payload(metadata(stage/"release.json"), archive, public, stage, development)
+
+
+def check_key(public, fingerprint):
     der = command(OPENSSL,"pkey","-pubin","-in",public,"-outform","DER",capture_output=True).stdout
     require(der.startswith(KEY_PREFIX) and len(der)==len(KEY_PREFIX)+32 and
             hashlib.sha256(der).hexdigest()==fingerprint, "Independent Ed25519 fingerprint mismatch")
     # Normalize before enrollment, dropping any appended PEM objects.
     public.write_bytes(command(OPENSSL,"pkey","-pubin","-inform","DER","-pubout",input=der,capture_output=True).stdout)
-    for n,limit in (("release.json",1024**2),("release.sig",64)):
-        copy_input(downloads/n,stage/n,limit)
-    signed(stage/"release.json",stage/"release.sig",public)
-    release = metadata(stage/"release.json")
+
+
+def verify_payload(release, archive, public, stage, development):
     identity = {k:release[k] for k in ("product","version","source_sha","channel","tag")}
     version, sha = identity["version"], identity["source_sha"]
     number = r"(?:0|[1-9][0-9]*)"
@@ -188,14 +191,20 @@ def main():
         version=verify(args.archive.parent,args.archive,args.key,args.fingerprint,stage,args.development)
         print("Verified",version,"Ed25519 fingerprint",args.fingerprint,flush=True)
         if args.install:
-            installation_host(Path("/etc/os-release").read_text(), platform.machine())
-            require(input("Enroll this key and open the installer? [y/N] ").lower()=="y","Cancelled")
-            command("/usr/bin/sudo","--","/usr/bin/python3","-I","-c",ENROLL,
-                    "development" if args.development else "publisher",args.fingerprint,input=(stage/"key.pem").read_bytes())
-            argv=["/usr/bin/python3","-I",stage/"kit/mate-install.py","menu","--kit",stage/"kit"]
-            if args.development:
-                argv.append("--development")
-            subprocess.run(argv,check=True)
+            launch_verified(stage, args.fingerprint, args.development)
+
+
+def launch_verified(stage, fingerprint, development):
+    installation_host(Path("/etc/os-release").read_text(), platform.machine())
+    require(input("Trust this Mate installer on this machine and continue? [y/N] ").lower()=="y","Cancelled")
+    command("/usr/bin/sudo","--","/usr/bin/python3","-I","-c",ENROLL,
+            "development" if development else "publisher",fingerprint,input=(stage/"key.pem").read_bytes())
+    argv=["/usr/bin/python3","-I",stage/"kit/mate-install.py","menu","--kit",stage/"kit"]
+    if development:
+        argv.append("--development")
+    subprocess.run(argv,check=True)
+
+
 if __name__=="__main__":
     try:
         main()

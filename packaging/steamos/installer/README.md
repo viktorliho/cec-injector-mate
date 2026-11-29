@@ -3,41 +3,15 @@
 This development kit targets SteamOS on x86-64 PCs. SteamOS build qualification,
 hardware acceptance, license clearance and public signing are pending. The signed release inventory continues to require the complete product.
 
-## First release candidate in Desktop Mode
+## Install in Desktop Mode
 
-These steps apply after an official RC is announced and the publisher verification
-workflow is available. On a historical development installation, wait for the
-approved backup and cleanup before starting this acceptance run.
+1. Open the official viktorliho/cec-injector-mate GitHub Releases page. Choose the announced SteamOS version and download **Install-Mate.desktop**. During private qualification, use the owner's local copy of the same file.
+2. In Desktop Mode open the downloaded file as your normal user. Allow execution if Plasma asks. The installer checks the embedded archive, component hashes and signatures offline.
+3. Confirm that you trust this installer, authorize the local administrator prompt, then choose **install**. Review the Injector, Decky location and proposed changes before confirming activation. A conflicting enrolled key stops installation.
+4. Return to Gaming Mode and open Quick Access → Decky → CEC Injector Mate. Check connection and settings. With no Injector choose deferred pairing. With no Decky choose Mate-only or cancel.
+5. Reopen the same installer for **finish-pairing**, **install-frontend**, **repair**, **recover**, **uninstall** (retain settings) or **purge** (erase managed settings). Diagnostics export is available in Gaming Mode.
 
-1. Open the project's GitHub Releases page and select the announced RC tag.
-   In its SteamOS x86-64 Downloads section choose the integrated installer
-   archive. Save release.json and release.sig beside it. Obtain publisher.pem,
-   verify-first-install.py and their verification instructions from the announced
-   sources. Get the key fingerprint and verifier digest via the independent
-   channel. Keep the archive intact. The verifier extracts it for you.
-2. Authenticate verify-first-install.py against its independently obtained digest.
-   From the download directory check the verifier with
-   `printf '%s  verify-first-install.py\n' 'VERIFIER_SHA256' | sha256sum --check --strict -`.
-   Replace VERIFIER_SHA256 with the independently supplied value. Stop unless
-   the result is OK. The reviewed verifier can then be run with
-   `/usr/bin/python3 -I ./verify-first-install.py --key publisher.pem --fingerprint KEY_DER_SHA256 --install ./EXACT_INSTALLER_FILENAME`.
-   Substitute the independent key fingerprint and the announced archive name.
-   A public RC requires approved fingerprints and an independently distributed procedure.
-3. When verification succeeds, confirm key enrollment. Accept the normal sudo
-   prompt for your own machine. A refusal stops enrollment. In the authenticated wizard choose **install**, review
-   the Injector and Loader directory and authorize system integration.
-4. When the installer reports paired runtime and installed frontend, return to
-   Gaming Mode. Open Quick Access → Decky → CEC Injector Mate. Check connection,
-   API compatibility and Wake status. In Settings review the current policy,
-   apply a change and check the value after refresh. During authorized hardware
-   acceptance confirm remote navigation and one intended TV action.
-5. With no Injector choose deferred pairing and later use **finish-pairing**.
-   With no Loader confirm Mate-only installation and later use **install-frontend**
-   after Loader is available and paired Mate is running. For a stopped service
-   inspect status in Desktop Mode. For interrupted installation use **recover**,
-   and for missing derived integration use **repair**. Review the plan before
-   **uninstall** (retain settings) or **purge** (erase managed settings too).
-   Gaming Mode Diagnostics exports a redacted report to Documents on request.
+Only download an installer you trust to run as your desktop user. SHA-256 checks detect changed bytes. On first use the official GitHub download establishes publisher trust. Advanced verification with an independently known key is optional.
 
 ## Desktop workflow
 
@@ -58,18 +32,7 @@ OS update require real-machine qualification.
 
 ## Integrated Desktop Mode kit
 
-Download the installer archive for SteamOS x86-64 listed in the official release.
-Verify the publisher signature on the release metadata with the independently
-obtained Mate public key and compare the installer archive digest before extraction
-or opening the launcher. An unsigned CI build cannot activate a production install.
-The kit contains the headless runtime, matching Decky ZIP, corresponding source,
-notices, this guide and the signed installer inventory. No network is required
-during activation. A development inventory and launcher require signatures from
-the explicitly enrolled development key.
-
-Open **Install Mate.desktop**. Review the Injector selection and Loader path,
-confirm, then authorize the operation. If Loader is absent, choose whether to
-defer the frontend. Enter Gaming Mode and open Mate from the Decky panel.
+The standalone installer carries the complete archive, including runtime, matching plugin, source and notices. The archive and guide are also available separately for maintenance. The extracted **Install Mate.desktop** menu is intended for previously authenticated kits with an enrolled key.
 If the panel has not refreshed, use Loader's plugin reload control if available
 or return to Gaming Mode at your convenience. The installer verifies files on
 disk. Seeing the panel and checking Mate status verifies discovery by the running
@@ -114,9 +77,7 @@ openssl pkeyutl -sign -rawin -inkey test-private.pem -in mate-install.py -out ma
 ```
 
 Keep the private key outside the kit. The fixture tests generate temporary keys.
-The RC path requires signed M17B2 release.json/release.sig, an independently
-provisioned publisher.pem and a matching entry-point signature. First-install
-publisher trust provisioning remains a release gate. Integrated builds also sign kit.json.
+The public release manifest is signed. During offline installation the standalone installer verifies the signed kit.json and entry point using the bundled public key, then enrolls it after user confirmation.
 The privileged bootstrap rechecks the exact entry-point bytes with OpenSSL.
 The installer verifies the signed runtime digest again inside root-private
 storage before extracting regular files and directories and checking the

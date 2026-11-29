@@ -10,7 +10,11 @@ readonly source_epoch=${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH is required}
 
 case ${BUNDLE_PROFILE:-gui} in
   gui) gui=ON;;
-  steamos-x86_64-headless-v1) gui=OFF;;
+  steamos-x86_64-headless-v1)
+    # Upstream git-rev.sh inspects the working directory when stamping libCEC.
+    cd /
+    gui=OFF
+    ;;
   *) echo 'unknown bundle profile' >&2; exit 2;;
 esac
 export LC_ALL=C.UTF-8 TZ=UTC ZERO_AR_DATE=1

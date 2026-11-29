@@ -1,9 +1,11 @@
 name: Unified Mate release
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
+      signatures_json:
+        description: Detached base64 Ed25519 signatures (inventory, entry, release)
+        type: string
+        default: '{}'
       evidence_json:
         description: Reviewed evidence bound to the exact final source and asset digests
         type: string
@@ -21,6 +23,9 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/ci.yml
+    with:
+      inventory_signature: ${{ fromJSON(inputs.signatures_json).inventory || '' }}
+      entry_signature: ${{ fromJSON(inputs.signatures_json).entry || '' }}
 
   assemble:
     needs: build
@@ -80,7 +85,7 @@ jobs:
           path: build/release/
 
   publish:
-    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
+    if: github.ref_type == 'tag' && inputs.publish
     needs: assemble
     runs-on: ubuntu-latest
     environment: mate-production-release
@@ -95,7 +100,7 @@ jobs:
       - name: Verify offline publisher authorization and promote complete draft
         env:
           GH_TOKEN: ${{ github.token }}
-          MATE_RELEASE_SIGNATURE: ${{ vars.MATE_RELEASE_SIGNATURE }}
+          MATE_RELEASE_SIGNATURE: ${{ fromJSON(inputs.signatures_json).release }}
         run: |
           set -euo pipefail
           test -s packaging/release/trust/publisher.pem && test -n "$MATE_RELEASE_SIGNATURE"
