@@ -834,7 +834,7 @@ class Transaction:
         self.journal.unlink()
         sync(self.state)
 
-    def frontend(self, previous, kit, work, location, fault=lambda phase: None, live=False):
+    def frontend(self, previous, kit, work, location, fault=lambda phase: None, live=True):
         receipt = dict(previous)
         before = live_runtime(previous) if live else None
         journal = dict(phase="frontend", previous_receipt=previous)
@@ -963,7 +963,14 @@ class Transaction:
             if online:
                 self.system.health()
             if kit:
-                return self.frontend(previous, kit, work, location, fault)
+                # The normal Install menu can also resolve to a frontend-only
+                # activation. It must use the same live handshake as the
+                # dedicated command when adding or replacing plugin bytes.
+                recorded = previous.get("components", {}).get("decky", {})
+                change = location and (recorded.get("state") != "installed"
+                                       or recorded.get("sha256") != kit["components"]["decky"]["sha256"]
+                                       or not os.path.lexists(plugin_parent(root,desktop,location)/APP))
+                return self.frontend(previous, kit, work, location, fault, live=bool(change))
             return previous
         dest.parent.mkdir(parents=True, exist_ok=True)
         if not device:

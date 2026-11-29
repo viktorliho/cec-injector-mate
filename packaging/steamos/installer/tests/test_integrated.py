@@ -246,3 +246,12 @@ class Integrated(unittest.TestCase):
             with self.subTest(key=key), patch.dict(version[key],data=value), patch.object(m,"run",side_effect=replies()):
                 with self.assertRaisesRegex(ValueError,"incompatible"):
                     m.live_runtime(self.runtime)
+
+    def test_normal_install_cannot_skip_deferred_frontend_handshake(self):
+        original = self.install(None)
+        with patch.object(m,"live_runtime",side_effect=ValueError("offline")) as handshake:
+            with self.assertRaisesRegex(ValueError,"offline"):
+                self.install(self.location)
+            handshake.assert_called_once_with(original)
+        self.assertEqual(original,m.read_record(self.tx.receipt))
+        self.assertFalse((self.plugins/m.APP).exists())
