@@ -11,7 +11,10 @@ approved backup and cleanup before starting this acceptance run.
 
 1. Open the project's GitHub Releases page and select the announced RC tag.
    In its SteamOS x86-64 Downloads section choose the integrated installer
-   archive. The runtime, frontend and source are already inside.
+   archive. Save release.json and release.sig beside it. Obtain publisher.pem,
+   verify-first-install.py and their verification instructions from the announced
+   sources. Get the key fingerprint and verifier digest via the independent
+   channel. Keep the archive intact. The verifier extracts it for you.
 2. Authenticate verify-first-install.py against its independently obtained digest.
    From the download directory check the verifier with
    `printf '%s  verify-first-install.py\n' 'VERIFIER_SHA256' | sha256sum --check --strict -`.
@@ -20,8 +23,8 @@ approved backup and cleanup before starting this acceptance run.
    `/usr/bin/python3 -I ./verify-first-install.py --key publisher.pem --fingerprint KEY_DER_SHA256 --install ./EXACT_INSTALLER_FILENAME`.
    Substitute the independent key fingerprint and the announced archive name.
    A public RC requires approved fingerprints and an independently distributed procedure.
-3. Run the verified bootstrap with --install. After signature and component checks,
-   confirm key enrollment. In the authenticated wizard choose **install**, review
+3. When verification succeeds, confirm key enrollment. Accept the normal sudo
+   prompt for your own machine. A refusal stops enrollment. In the authenticated wizard choose **install**, review
    the Injector and Loader directory and authorize system integration.
 4. When the installer reports paired runtime and installed frontend, return to
    Gaming Mode. Open Quick Access → Decky → CEC Injector Mate. Check connection,
@@ -36,35 +39,14 @@ approved backup and cleanup before starting this acceptance run.
    **uninstall** (retain settings) or **purge** (erase managed settings too).
    Gaming Mode Diagnostics exports a redacted report to Documents on request.
 
-### Offline identity check for an RC
-
-The release page must also provide the small release.json and release.sig
-verification files. Keep them beside the single installer archive. Use the
-independently trusted publisher.pem. In that directory run:
-
-```sh
-openssl pkey -pubin -in publisher.pem -outform DER | sha256sum
-openssl pkeyutl -verify -pubin -inkey publisher.pem -rawin -in release.json -sigfile release.sig
-```
-
-Compare the first result to the independently published fingerprint. Continue
-only after the second command prints `Signature Verified Successfully`.
-Open release.json as text and find the installer entry for steamos-x86_64-decky.
-Confirm its version and source_sha equal the top-level values, and its filename
-matches the archive. Run `sha256sum -- *.tar.zst` in a directory containing
-only this installer archive and compare the complete digest to the entry.
-A missing trust anchor, bad signature or different checksum ends installation.
-The authenticated first-install verifier performs enrollment. The production fingerprint awaits approval.
-
 ## Desktop workflow
 
-Authenticate the downloaded kit using the independently trusted publisher key
-before executing any file. Extract it, then run **Install Mate.desktop** in
-Desktop Mode. Review the listed USB ports and planned system changes before
-approving the terminal sudo prompt. A single reference Injector is proposed
+The verified installer opens in Desktop Mode. **Install Mate.desktop** is also
+included for already authenticated kits. Review the listed USB ports and
+planned changes before approving the terminal sudo prompt. A single reference Injector is proposed
 automatically. Select a numbered port when several are connected. With none
 connected, retry or defer pairing. Deferred installation stages the runtime
-without creating hardware services or USB rules. Rerun the launcher after
+without creating hardware services or USB rules. Rerun the verified workflow after
 connecting the Injector. Existing pairing survives unplugging.
 
 The wizard requires SteamOS x86-64, Python 3.9+, OpenSSL with Ed25519 raw signing

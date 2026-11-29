@@ -177,6 +177,21 @@ def notes(identity, rows, artifacts, editorial):
     return "\n\n".join(parts) + "\n"
 
 
+def validate_evidence(identity, rows, artifacts, evidence):
+    for row in rows:
+        expected_files = {a["filename"]: a["sha256"] for a in artifacts if a["distribution"] == row["id"]}
+        result = evidence[row["id"]]
+        require(result["source_sha"] == identity["source_sha"] and result["artifacts"] == expected_files,
+                "evidence refers to different source or bytes")
+        required = row["jobs"] + row["evidence"]
+        if identity["channel"] == "stable":
+            required += row["stable_evidence"]
+        checks = result["checks"]
+        missing = [key for key in required if key not in checks or
+                   checks[key].get("status") != "success" or not nonempty(checks[key].get("reference"))]
+        require(not missing, "missing successful checks: " + ", ".join(missing))
+
+
 def assemble(identity, catalog, inputs, output, previous):
     rows = rows_for(catalog, identity, previous)
     require(not output.exists(), "assembly output must be new")
@@ -197,17 +212,7 @@ def assemble(identity, catalog, inputs, output, previous):
             verify_integrated(inputs,row,artifacts,identity)
     artifacts.sort(key=lambda a: a["filename"])
     evidence = load(regular(inputs / "evidence.json"))
-    for row in rows:
-        expected_files = {a["filename"]: a["sha256"] for a in artifacts if a["distribution"] == row["id"]}
-        result = evidence[row["id"]]
-        require(result["source_sha"] == identity["source_sha"] and result["artifacts"] == expected_files,
-                "evidence refers to different source or bytes")
-        required = row["jobs"] + row["evidence"]
-        if identity["channel"] == "stable":
-            required += row["stable_evidence"]
-        for key in required:
-            check = result["checks"][key]
-            require(check["status"] == "success" and nonempty(check["reference"]), f"missing successful {key}")
+    validate_evidence(identity, rows, artifacts, evidence)
     editorial = load(regular(inputs / "editorial.json"))
     require(all(nonempty(editorial.get(k)) for k in SECTIONS), "incomplete release notes")
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
@@ -252,6 +257,7 @@ def verify(folder, key):
     for name, sha in release["auxiliary"].items():
         require(digest(regular(folder / name)) == sha, f"modified {name}")
     require({p.name for p in folder.iterdir()} == expected, "unexpected release assets")
+    validate_evidence(identity, release["distributions"], release["artifacts"], release["evidence"])
     for row in release["distributions"]:
         if row["id"] == "steamos-x86_64-decky":
             from kit import verify_integrated

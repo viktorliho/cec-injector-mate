@@ -72,7 +72,7 @@ The source archive now carries the exact published TypeScript sources, metadata
 and LGPL 2.1 text of @decky/api 1.1.3 in third_party/decky-api-1.1.3. The plugin
 producer compares them with its locked npm dependency. The unmodified upstream
 library is compiled into the frontend bundle. See the release clearance memo
-for the outstanding modified-library rebuild and installation review.
+and the recipient build instructions in packaging/release/recipient-build.md for the modified-library rebuild and installation procedure.
 
 Mate's libCEC patch is maintained by Viktor Liho. Its recorded changes on
 2026-08-08, 2026-08-21 and 2026-08-22 introduce the transaction interface,

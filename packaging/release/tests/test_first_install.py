@@ -86,6 +86,36 @@ class Bootstrap(unittest.TestCase):
     def test_valid_offline(self):
         self.assertEqual(self.check(),self.identity["version"])
 
+    def test_desktop_consent_precedes_enrollment_and_wizard(self):
+        args = ["verify-first-install.py", "--development", "--install", "--key", str(self.pub),
+                "--fingerprint", self.fp, str(self.archive)]
+        run = subprocess.run
+        events = []
+
+        def observe(argv, **kwargs):
+            if argv[0] == "/usr/bin/sudo":
+                self.assertEqual(argv[1:5], ("--", "/usr/bin/python3", "-I", "-c"))
+                self.assertEqual(argv[-2:], ("development", self.fp))
+                self.assertEqual(kwargs["input"], self.pub.read_bytes())
+                events.append("enroll")
+            elif argv[0:2] == ["/usr/bin/python3", "-I"]:
+                self.assertEqual(argv[2].read_bytes(), self.files["mate-install.py"])
+                self.assertEqual(argv[3:5], ["menu", "--kit"])
+                self.assertEqual(argv[-1], "--development")
+                events.append("wizard")
+            else:
+                return run(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(sys, "argv", args), patch.object(verify.os, "geteuid", return_value=1000), \
+             patch.object(verify, "installation_host"), patch.object(subprocess, "run", side_effect=observe):
+            with patch("builtins.input", return_value="n"), self.assertRaisesRegex(ValueError, "Cancelled"):
+                verify.main()
+            self.assertEqual(events, [])
+            with patch("builtins.input", return_value="y"):
+                verify.main()
+            self.assertEqual(events, ["enroll", "wizard"])
+
     def test_identity_and_fingerprint(self):
         with self.assertRaises(ValueError): self.check(fp="0"*64)
         with self.assertRaises(ValueError): self.check(dev=False)

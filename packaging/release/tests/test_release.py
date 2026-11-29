@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from kit import NATIVE_NOTICES, SOURCE_FILES, build as build_kit, installer_contract
 from identity import ROOT
 from identity import product, write_header
-from release import CATALOG, SECTIONS, assemble, canonical, digest, load, record, verify
+from release import CATALOG, SECTIONS, assemble, canonical, digest, load, record, validate_evidence, verify
 
 
 class VersionTests(unittest.TestCase):
@@ -151,6 +151,17 @@ class AssemblyTests(unittest.TestCase):
         path.write_bytes(subprocess.check_output(["zstd","-qc"],input=buf.getvalue()))
         with self.assertRaisesRegex(ValueError,"Historical ADL"):
             archive_files(path,set())
+
+    def test_outstanding_rc_and_stable_clearance(self):
+        row = self.row
+        # No physical or legal success is manufactured for this check.
+        results = {row["id"]: {"source_sha": self.identity["source_sha"], "artifacts": {}, "checks": {}}}
+        for channel in ("candidate", "stable"):
+            with self.subTest(channel=channel), self.assertRaises(ValueError) as failed:
+                validate_evidence(dict(self.identity, channel=channel), [row], [], results)
+            for gate in ("license-clearance", "decky-live-authorization", "clean-install-repair-purge"):
+                self.assertIn(gate, str(failed.exception))
+            self.assertEqual("m17g-hardware-acceptance" in str(failed.exception), channel == "stable")
 
     def test_missing_evidence(self):
         self.evidence.clear()

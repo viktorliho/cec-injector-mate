@@ -4,6 +4,14 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      evidence_json:
+        description: Reviewed evidence bound to the exact final source and asset digests
+        type: string
+        required: false
+      editorial_json:
+        description: Reviewed release notes input for the candidate
+        type: string
+        required: false
       publish:
         description: Publish a complete, externally signed release from its product tag
         type: boolean
@@ -38,6 +46,16 @@ jobs:
             test ! -e "build/inputs/$name"
             cp -- "$file" "build/inputs/$name"
           done
+      - name: Import operator-reviewed documents for this dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EVIDENCE: ${{ inputs.evidence_json }}
+          EDITORIAL: ${{ inputs.editorial_json }}
+        run: |
+          set -euo pipefail
+          set -o noclobber
+          if [[ -n "$EVIDENCE" ]]; then printf '%s' "$EVIDENCE" > build/inputs/evidence.json; fi
+          if [[ -n "$EDITORIAL" ]]; then printf '%s' "$EDITORIAL" > build/inputs/editorial.json; fi
       - name: Validate inventory and generate unsigned release for offline review
         env:
           GH_TOKEN: ${{ github.token }}
