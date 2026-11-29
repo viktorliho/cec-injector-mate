@@ -125,3 +125,13 @@ class Bootstrap(unittest.TestCase):
     def test_missing_tool(self):
         with patch.object(verify,"ZSTD","/absent"), self.assertRaises(ValueError):
             self.check()
+
+    def test_unsupported_openssl(self):
+        old = subprocess.CompletedProcess([],0,stdout=b"OpenSSL 1.1.1")
+        with patch.object(verify,"command",return_value=old), self.assertRaisesRegex(ValueError,"OpenSSL 3"):
+            self.check()
+
+    def test_wrong_host_cannot_enroll(self):
+        for os_release,arch in (("ID=cachyos","x86_64"),("ID=steamos","aarch64")):
+            with self.subTest(os=os_release,arch=arch), self.assertRaisesRegex(ValueError,"SteamOS x86-64"):
+                verify.installation_host(os_release,arch)

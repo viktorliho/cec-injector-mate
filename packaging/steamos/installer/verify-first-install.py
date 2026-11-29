@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
+import platform
 import stat
 import subprocess
 import sys
@@ -35,6 +35,12 @@ def prerequisites():
     require(os.access(ZSTD, os.X_OK) and os.access(OPENSSL, os.X_OK), "Stock zstd and OpenSSL 3 are required")
     version = re.match(rb"OpenSSL ([0-9]+)\.", command(OPENSSL,"version",capture_output=True).stdout)
     require(version and int(version[1]) >= 3, "OpenSSL 3 or later is required")
+
+
+def installation_host(os_release, architecture):
+    require(architecture == "x86_64" and re.search(r'^ID="?steamos"?$', os_release, re.MULTILINE),
+            "First-install enrollment requires SteamOS x86-64")
+    require(os.access("/usr/bin/sudo", os.X_OK), "Interactive sudo is required for enrollment")
 
 
 def copy_input(path, dest, limit):
@@ -148,7 +154,12 @@ public = sys.stdin.buffer.read(8193)
 der = subprocess.run(['/usr/bin/openssl','pkey','-pubin','-outform','DER'],input=public,check=True,capture_output=True).stdout
 if len(public)>8192 or hashlib.sha256(der).hexdigest()!=sys.argv[2]: sys.exit('Key changed during enrollment')
 base=pathlib.Path('/var/lib/cec-injector-mate-installer-trust')
-base.mkdir(mode=0o755,exist_ok=True)
+try:
+    base.mkdir(mode=0o755)
+except FileExistsError:
+    pass
+else:
+    base.chmod(0o755)  # Public key must remain readable with a restrictive sudo umask.
 for directory in (base,*base.parents):
     s=directory.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_uid or s.st_mode & 0o022: sys.exit('Unsafe trust directory')
@@ -177,7 +188,7 @@ def main():
         version=verify(args.archive.parent,args.archive,args.key,args.fingerprint,stage,args.development)
         print("Verified",version,"Ed25519 fingerprint",args.fingerprint,flush=True)
         if args.install:
-            require(os.access("/usr/bin/sudo",os.X_OK),"Interactive sudo is required for enrollment")
+            installation_host(Path("/etc/os-release").read_text(), platform.machine())
             require(input("Enroll this key and open the installer? [y/N] ").lower()=="y","Cancelled")
             command("/usr/bin/sudo","--","/usr/bin/python3","-I","-c",ENROLL,
                     "development" if args.development else "publisher",args.fingerprint,input=(stage/"key.pem").read_bytes())
