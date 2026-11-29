@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
     shutil.copyfile(source / "mate-install.py", stage / "mate-install.py")
     desktop = stage / "Install Mate.desktop"
     text = (source / desktop.name).read_text()
-    desktop.write_text(text.replace("'install', '--kit'", "'install', '--development', '--kit'"))
+    desktop.write_text(text.replace("'menu', '--kit'", "'menu', '--development', '--kit'"))
     desktop.chmod(0o755)
     shutil.copyfile(source / "README.md", stage / "README.md")
     stage.rename(args.output)

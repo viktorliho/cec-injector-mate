@@ -234,7 +234,7 @@ class Installation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"digest"):
             m.authenticate(kit,self.root,self.pub,True)
 
-    def test_historical_migration(self):
+    def historical_fixture(self):
         source = Path(__file__).resolve().parents[4]
         gui = self.root/"old-bundle"
         gui.mkdir()
@@ -257,12 +257,30 @@ class Installation(unittest.TestCase):
         live = m.rooted(self.root,m.LIVE)
         old_config = live.read_bytes() + b"revision=42\n"
         live.write_bytes(old_config)
+        return old_sha, live, old_config
+
+    def test_historical_migration(self):
+        old_sha, live, old_config = self.historical_fixture()
+        self.put(m.CACHE,"version=2\naddress=2000\ntopology=topology-v1:0123456789abcdef\n")
         r = self.install()
         self.assertEqual(r["previous_release"],"releases/"+old_sha)
         self.assertTrue(r["historical_desktop_files"])
         self.assertTrue((m.rooted(self.root,m.BASE)/r["previous_release"]).is_dir())
         self.assertEqual(old_config,live.read_bytes())
         self.assertEqual(old_config,m.rooted(self.root,m.BACKUP).read_bytes())
+
+        self.remove()
+        self.assertFalse(m.rooted(self.root,m.BASE).exists())
+
+    def test_historical_adoption(self):
+        sha, _, _ = self.historical_fixture()
+        base = m.rooted(self.root,m.BASE/"releases"/sha)
+        lines = [f"{m.digest(p)}  ./{sha}/{p.relative_to(base)}" for p in base.rglob("*") if p.is_file()]
+        with self.tx.lock(), self.tx.workspace() as work:
+            r = m.legacy_receipt(self.tx,"\n".join(lines),work)
+            m.save(self.tx.receipt,r)
+        self.remove()
+        self.assertFalse(base.exists())
 
     def test_receipt_tampering(self):
         self.install(self.usb())
@@ -352,3 +370,288 @@ class Installation(unittest.TestCase):
         link.symlink_to("/etc/unrelated")
         with self.assertRaisesRegex(ValueError,"enablement link"):
             self.install(self.usb())
+
+    def remove(self, action="purge", **kwargs):
+        with self.tx.lock():
+            m.remove_installation(self.tx,action,**kwargs)
+
+    def test_purge_cleanliness_and_reinstall(self):
+        device = self.usb()
+        # The OS provides these shared directories independently of Mate.
+        for directory in ("/opt","/var/lib","/etc/systemd/system","/etc/udev/rules.d",
+                          "/etc/polkit-1/rules.d","/etc/dbus-1/system.d","/etc/atomic-update.conf.d"):
+            (self.root / directory[1:]).mkdir(parents=True,exist_ok=True)
+        def snapshot():
+            return {p.relative_to(self.root): (p.lstat().st_mode,
+                    os.readlink(p) if p.is_symlink() else m.digest(p) if p.is_file() else None)
+                    for p in self.root.rglob("*")}
+        before = snapshot()
+        self.install(device)
+        self.remove()
+        self.remove()
+        self.assertEqual(before,snapshot())
+        for path in (m.STATE,m.DATA,m.CONF,m.BASE):
+            self.assertFalse(m.rooted(self.root,path).exists())
+        self.assertEqual(self.install(device)["device"],device)
+
+    def test_retain_reinstall(self):
+        dev = self.usb()
+        self.install(dev)
+        policy = m.rooted(self.root,m.LIVE)
+        policy.write_bytes(policy.read_bytes()+b"revision=62\n")
+        expected = policy.read_bytes()
+        self.remove("uninstall")
+        self.remove("uninstall")
+        self.assertEqual(set(self.tx.state.iterdir()),{self.tx.state/"lock",m.rooted(self.root,m.RETAINED)})
+        self.install(dev)
+        self.assertEqual(expected,policy.read_bytes())
+        self.assertEqual(expected,m.rooted(self.root,m.BACKUP).read_bytes())
+
+    def test_unpaired_purge(self):
+        self.install()
+        self.remove()
+        self.assertFalse(self.tx.state.exists())
+        self.assertEqual(0,self.host.starts)
+
+    def test_missing_removal_receipt(self):
+        self.install()
+        self.tx.receipt.unlink()
+        with self.assertRaisesRegex(ValueError,"No ownership receipt"):
+            self.remove()
+
+    def test_corrupt_removal_receipt(self):
+        self.install()
+        self.tx.receipt.write_text("bad")
+        with self.assertRaises(ValueError):
+            self.remove()
+        self.assertIsNotNone(m.current(self.root))
+
+    def test_receipt_path_escape(self):
+        self.install()
+        r=json.loads(self.tx.receipt.read_bytes())
+        r["release_files"]["../../etc/unrelated"]=[420,m.digest(self.sentinel)]
+        m.save(self.tx.receipt,r)
+        with self.assertRaisesRegex(ValueError,"Unsafe inventory"):
+            self.remove()
+
+    def test_foreign_release_file(self):
+        self.install()
+        (m.rooted(self.root,m.CURRENT)/"foreign").write_text("keep")
+        with self.assertRaisesRegex(ValueError,"Foreign entry"):
+            self.remove()
+
+    def test_removal_symlink_escape(self):
+        self.install(self.usb())
+        live=m.rooted(self.root,m.LIVE)
+        live.unlink()
+        live.symlink_to(self.sentinel)
+        with self.assertRaisesRegex(ValueError,"symlink"):
+            self.remove()
+
+    def test_partial_repair(self):
+        dev=self.usb()
+        self.install(dev)
+        starts=self.host.starts
+        unit=m.rooted(self.root,m.FILES[-1])
+        policy=m.rooted(self.root,m.LIVE)
+        old=policy.read_bytes()
+        expected=unit.read_bytes()
+        unit.unlink()
+        with self.tx.lock():
+            m.repair(self.tx)
+        self.assertEqual(expected,unit.read_bytes())
+        self.assertEqual(old,policy.read_bytes())
+        self.assertEqual(self.host.starts,starts)
+
+    def test_interrupted_removals(self):
+        for action in ("uninstall","purge"):
+            with self.subTest(action=action):
+                self.install(self.usb() if not (self.root/"sys").exists() else dict(vid="cafe",pid="cec1",serial="FIRST"))
+                def crash(phase):
+                    if phase=="file":
+                        raise KeyboardInterrupt()
+                with self.assertRaises(KeyboardInterrupt):
+                    self.remove(action,fault=crash)
+                with self.tx.lock():
+                    self.tx.restore()
+                    self.tx.restore()
+                self.assertIsNone(m.current(self.root))
+                self.assertFalse(self.host.active)
+
+    def test_decky_cleanup(self):
+        self.install()
+        foreign=self.put("/home/deck/homebrew/plugins/NonSteamLaunchers/plugin.json","foreign")
+        own=self.put("/home/deck/homebrew/plugins/"+m.APP+"/plugin.json","mate")
+        r=json.loads(self.tx.receipt.read_bytes())
+        r["decky"]=dict(id=m.APP,created=True,files=m.contents(own.parent))
+        m.save(self.tx.receipt,r)
+        self.remove()
+        self.assertTrue(foreign.exists())
+        self.assertFalse(own.parent.exists())
+
+    def test_externally_removed_plugin(self):
+        self.install()
+        r=json.loads(self.tx.receipt.read_bytes())
+        r["decky"]=dict(id=m.APP,created=True,files={"plugin.json":[420,"0"*64]})
+        m.save(self.tx.receipt,r)
+        self.remove()
+        self.assertFalse(self.tx.receipt.exists())
+
+    def test_wake_before_install(self):
+        from unittest.mock import Mock, patch
+        device=self.usb()
+        root=m.Path("/")
+        for initial in ("enabled","disabled"):
+            with self.subTest(initial=initial):
+                snap=dict(port="1-1",enumeration="4",boot="same",wake=initial)
+                tx=Mock(root=root)
+                with patch.object(m,"usb_policy",side_effect=[dict(snap,wake="enabled"),snap]), patch.object(m,"selected_device",return_value=None):
+                    m.restore_device_policy(tx,dict(device=device,original_usb=snap))
+                tx.system.wake_state.assert_called_once_with(device,initial)
+
+    def test_disconnected_removal(self):
+        self.install(self.usb())
+        shutil.rmtree(self.root/"sys")
+        self.remove()
+        self.assertFalse(self.host.active)
+
+    def test_changed_enumeration_preserves_wake(self):
+        from unittest.mock import Mock, patch
+        device=self.usb()
+        tx=Mock(root=m.Path("/"))
+        old=dict(port="1-1",enumeration="3",boot="same",wake="disabled")
+        with patch.object(m,"usb_policy",return_value=dict(old,enumeration="5",wake="enabled")):
+            m.restore_device_policy(tx,dict(device=device,original_usb=old))
+        tx.system.wake_state.assert_not_called()
+
+    def test_acl_change_after_install_preserved(self):
+        from unittest.mock import patch
+        node=self.put("/dev/ttyACM0","fixture")
+        with patch.object(m,"node_policy",return_value={"inode":3,"rdev":4,"acl":"new"}), patch.object(m.os,"chown") as mutate:
+            m.restore_node(node,{"inode":3,"rdev":4,"acl":"old"},{"inode":3,"rdev":4,"acl":"mate"})
+            mutate.assert_not_called()
+
+    def test_ownership_recovery_requires_stock_nodes(self):
+        from unittest.mock import Mock, patch
+        dev=self.usb()
+        tx=Mock(root=m.Path("/"))
+        with patch.object(m,"usb_policy",return_value=None), patch.object(m,"discover",return_value=[]), patch.object(m.Path,"exists",return_value=True), patch.object(m,"node_policy",return_value=dict(uid=974,gid=974,acl="")):
+            with self.assertRaisesRegex(ValueError,"still references"):
+                m.restore_device_policy(tx,dict(device=dev,account="created",account_uid_gid=[974,974]))
+
+    def test_shared_group_and_collisions(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        r=dict(account="created",account_uid_gid=[100,101])
+        user=SimpleNamespace(pw_gid=101,pw_uid=102,pw_name=m.APP,pw_dir=str(m.DATA),pw_shell="/bin/nologin")
+        group=SimpleNamespace(gr_name=m.APP,gr_mem=["other"])
+        with patch.object(m.pwd,"getpwnam",return_value=user),patch.object(m.grp,"getgrgid",return_value=group),patch.object(m.pwd,"getpwall",return_value=[user]):
+            with self.assertRaisesRegex(ValueError,"Shared"):
+                m.account_removal(r)
+            group.gr_mem=[]
+            with self.assertRaisesRegex(ValueError,"Changed"):
+                m.account_removal(r)
+            self.assertIsNone(m.account_removal(dict(account="preexisting")))
+
+    def test_targeted_trigger_with_two_adapters(self):
+        from unittest.mock import patch
+        dev=self.usb()
+        self.usb("2-2","SECOND","ttyACM1")
+        self.assertEqual(["FIRST"],[d["serial"] for d in m.discover(self.root,dev)])
+        with patch.object(m,"selected_device",return_value=dict(port="1-1",tty="ttyACM0")),patch.object(m,"run") as cmd:
+            m.Services().reload(dev)
+        triggers=[str(c.args) for c in cmd.call_args_list if "trigger" in c.args]
+        self.assertEqual(len(triggers),3)
+        self.assertFalse(any("--subsystem-match=tty" in s or "2-2" in s for s in triggers))
+
+    def test_interrupted_stop(self):
+        self.install(self.usb())
+        def crash(phase):
+            if phase=="stop":
+                raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.remove("purge",fault=crash)
+        with self.tx.lock():
+            self.tx.restore()
+        self.assertFalse(self.tx.state.exists())
+        self.assertEqual(1,self.host.starts)
+
+    def test_dry_run_preserves_every_file(self):
+        self.install(self.usb())
+        snapshot=lambda: {p:m.digest(p) for p in self.root.rglob("*") if p.is_file()}
+        before=snapshot()
+        self.remove(dry=True)
+        self.assertEqual(before,snapshot())
+        self.assertTrue(self.host.active)
+
+    def test_repair_missing_pointer_stays_unpaired(self):
+        self.install()
+        m.rooted(self.root,m.CURRENT).unlink()
+        with self.tx.lock():
+            m.repair(self.tx)
+        self.assertIsNotNone(m.current(self.root))
+        self.assertFalse(self.host.active)
+        self.assertFalse(m.rooted(self.root,m.IDENT).exists())
+
+    def test_interrupted_repair_reconciles_backup(self):
+        from unittest.mock import patch
+        self.install(self.usb())
+        live=m.rooted(self.root,m.LIVE)
+        expected=live.read_bytes()
+        live.unlink()
+        original=m.write
+        def crash(path,*args,**kwargs):
+            if path==live:
+                raise KeyboardInterrupt()
+            original(path,*args,**kwargs)
+        with self.tx.lock(),patch.object(m,"write",side_effect=crash),self.assertRaises(KeyboardInterrupt):
+            m.repair(self.tx)
+        self.assertFalse(self.host.active)
+        with self.tx.lock():
+            self.tx.restore()
+        self.assertEqual(live.read_bytes(),expected)
+        self.assertTrue(self.host.active)
+
+    def test_refuse_unexplained_state(self):
+        self.install()
+        foreign=self.tx.state/"outside-contract"
+        foreign.write_text("user data")
+        with self.assertRaisesRegex(ValueError,"residual"):
+            self.remove()
+        self.assertTrue(foreign.exists())
+
+    def test_retained_purge_without_reinstall(self):
+        self.install(self.usb())
+        self.remove("uninstall")
+        self.remove("purge")
+        self.assertFalse(self.tx.state.exists())
+
+    def test_user_export_preserved(self):
+        export=self.put("/home/deck/Documents/cec-injector-diagnostics.tar.gz","user copy")
+        self.install()
+        self.remove()
+        self.assertTrue(export.exists())
+
+    def test_stock_acl_replay_on_same_node(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        node=self.put("/dev/test-node","inert")
+        expected=dict(inode=node.stat().st_ino,rdev=10,mode=0o660,uid=0,gid=18,acl="user::rw-\ngroup::rw-\nother::---")
+        applied=dict(expected,uid=962,gid=959,mode=0o600)
+        st=SimpleNamespace(st_mode=0o020600,st_ino=expected["inode"],st_rdev=10)
+        with patch.object(m,"node_policy",side_effect=[applied,expected]) as observe, patch.object(m.os,"fstat",return_value=st), patch.object(m.os,"chown") as chown, patch.object(m.os,"chmod") as chmod, patch.object(m,"run") as command:
+            m.restore_node(node,expected,applied)
+        self.assertEqual(chown.call_args.args[1:],(0,18))
+        self.assertEqual(chmod.call_args.args[1],0o660)
+        self.assertEqual(command.call_args.kwargs["input"],expected["acl"]+"\n")
+        self.assertEqual(observe.call_count,2)
+
+    def test_failed_file_removal_recovers(self):
+        from unittest.mock import patch
+        self.install(self.usb())
+        with patch.object(m,"remove_verified",side_effect=PermissionError("denied")),self.assertRaises(PermissionError):
+            self.remove()
+        self.assertEqual(m.read_record(self.tx.journal)["action"],"purge")
+        with self.tx.lock():
+            self.tx.restore()
+        self.assertFalse(self.tx.state.exists())

@@ -25,8 +25,7 @@ OS update require real-machine qualification.
 ## Commands
 
 Run `python3 -I mate-install.py ACTION --kit DIRECTORY` from the authenticated
-kit. Available actions are `inspect` (preflight, signature and loader checks),
-`install`, `finish-pairing`, `status` and `recover`. Inspection writes only
+kit. The Desktop menu exposes installation, inspection, pairing and maintenance actions. Use `inspect` for preflight, signature and loader checks. Inspection writes only
 to a temporary directory. Add `--yes --serial SERIAL` or `--yes --unpaired`
 for explicit noninteractive activation. Finish pairing requires the original
 runtime kit and a connected device. Status reads protected installation state.
@@ -74,8 +73,50 @@ identity files, exact integration contents, policy and backup. Recognized deskto
 assets are inventoried for later cleanup. A service restart uses the passive main
 unit. Boot is enabled for a future boot. If activation fails, recovery restores
 the previous pointer, integration, policy and service state. The previous release
-remains available after a successful upgrade. M17C2 owns retention, comprehensive
-uninstall/purge, and recovery after external changes to previously owned files.
+remains available after a successful upgrade. The maintenance actions below reconcile receipt-backed installations.
 The receipt does not authorize arbitrary path deletion. Existing M15A exact
 preservation entries are reused. No additional /etc keep pattern is needed for
 transaction state in /var/lib.
+
+## Maintenance reference
+
+Use the authenticated kit outside /opt. The Desktop entry opens a terminal menu.
+The CLI accepts `mate-install.py ACTION --kit DIRECTORY`. For development kits
+add `--development`. Maintenance uses the authenticated bootstrap and its
+normal OS authorization prompt. It needs no network connection.
+
+| Action | Result |
+|---|---|
+| status | Show the protected receipt and transaction phase. |
+| dry-run-cleanup | Enumerate exact receipt-backed purge candidates, accounts and ownership conflicts. Leaves installation and services untouched. |
+| uninstall | Stop main, unlink owned enablement, remove verified components, clear pairing, and keep reconciled policy and backup bytes in root-only /var/lib/cec-injector-mate-installer/retained-settings.json. The next paired installation restores them. An unpaired installation defers restoration. |
+| purge | Remove active integration, retained releases, configuration, backups, managed cache, component files and private installer state. Remove an installer-created, still-exclusive account/group after permission checks. Repeat safely on an empty installation. |
+| repair | Verify current release bytes, identity, config copies and integration against the root-owned receipt. Recreate missing derived files or active pointer, reconcile a stale backup or recover missing live policy. Refuse ambiguous content changes. Preserve pairing; unpaired repair verifies runtime only. |
+| recover | Finish a journaled removal or repair, or roll back an interrupted installation. A missing or damaged receipt requires ownership investigation. |
+| inspect-historical / adopt-historical | With a separately reviewed release-inventory.sha256 and its detached .sig in the kit, validate every historical release and rendered integration. Inspection writes temporary files only. Adoption stores an ownership receipt for later maintenance. |
+
+Interactive removal displays the plan and requires typing the operation.
+Automation must supply `uninstall --yes --confirm uninstall` or
+`purge --yes --confirm purge`. Unknown files, unexpected links, shared identities
+and changed hashes stop the operation with the offending path or account.
+Resolve the discrepancy and run recover if an intent was already recorded.
+Retained settings and journals are private; they can contain policy and pairing.
+No system journal, user-exported archive, administrator trust anchor or OS image
+backup is included in the purge.
+
+USB cleanup reloads system rules and retriggers only the selected tty, its USB
+parent and uinput. The receipt can bind pre-install and applied ACLs to the
+same node, boot and USB enumeration. Restore this baseline only while it still
+applies. Missing historical evidence or a detached device requires verification
+after physical reconnection. A remaining reference to an installer-created UID
+or GID blocks recycling the identity. Follow the diagnostic for uinput if its
+stock permissions require fresh OS enumeration.
+
+The reserved optional Decky receipt entry has id `cec-injector-mate`, created=true
+and a closed relative file/mode/digest inventory beneath the recorded user's
+homebrew/plugins/cec-injector-mate directory. Externally absent files reconcile
+during removal. Custom plugin roots require a future verified location contract.
+The Desktop maintenance process runs independently of Decky. A future frontend
+must hand off removal before unloading. Loader and sibling plugins remain intact.
+
+A preserved historical account can be reused after purge if its service home is absent and its dedicated identity, primary group and exclusivity checks pass. The installer records it as pre-existing.

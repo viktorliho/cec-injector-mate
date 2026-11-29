@@ -371,7 +371,7 @@ jobs:
           diff -qr build/{first,second}/components
           cmp build/{first,second}/SHA256SUMS
           cmp build/{first,second}/bundle/inventory.json
-      - name: Test Desktop Mode installation and transaction recovery
+      - name: Test installation, removal, repair and interruption recovery
         env:
           MATE_TEST_COMPONENTS: build/first/components
         run: |

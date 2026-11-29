@@ -2,6 +2,11 @@
 set -eu
 
 root=${CEC_MATE_ROOT:-}
+if test -z "$root" && { test -e /var/lib/cec-injector-mate-installer/receipt.json ||
+    grep -Eq '^ID="?steamos"?$' /etc/os-release; }; then
+  echo 'Use the authenticated Desktop Mode installer: uninstall (retain settings) or purge.' >&2
+  exit 1
+fi
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 purge_state=false
 desktop_user=${CEC_MATE_DESKTOP_USER:-}

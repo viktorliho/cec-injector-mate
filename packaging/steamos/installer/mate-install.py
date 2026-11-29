@@ -97,7 +97,7 @@ def save(path, obj):
     write(path, (json.dumps(obj, indent=2, sort_keys=True) + "\n").encode())
 
 
-def discover(root):
+def discover(root, selected=None):
     devices = []
     candidates = []
     serials = set()
@@ -111,6 +111,8 @@ def discover(root):
             continue
         serial = (usb / "serial").read_text().strip()
         require(re.fullmatch(r"[A-Za-z0-9._:-]{1,126}", serial), "Unsupported USB serial")
+        if selected and (vid,pid,serial) != (selected["vid"],selected["pid"],selected["serial"]):
+            continue
         require(serial not in serials, f"Duplicate Injector identity at port {link.name}")
         serials.add(serial)
         candidates.append((usb, link.name, vid, pid, serial))
@@ -139,7 +141,7 @@ def preflight(root, arch):
     if arch != "x86_64":
         errors.append("x86-64 is required")
     for name in ("systemctl udevadm busctl sudo openssl zstd python3 useradd runuser journalctl "
-                 "systemd-inhibit getent sha256sum tar awk od sed install sync diff find tr cmp mktemp grep cut head "
+                 "systemd-inhibit getent getfacl setfacl groupdel sha256sum tar awk od sed install sync diff find tr cmp mktemp grep cut head "
                  "sort wc cat chmod chown cp mv ln rm rmdir id dirname basename tail userdel uniq rsync stat date sleep readlink").split():
         if not shutil.which(name, path=ENV["PATH"]):
             errors.append("Missing utility " + name)
@@ -293,7 +295,7 @@ class Services:
     def wake_state(self, device, restore=None):
         if not device:
             return None
-        for d in discover(Path("/")):
+        for d in discover(Path("/"), device):
             if identity(d) == device:
                 attr = Path("/sys/bus/usb/devices") / d["port"] / "power/wakeup"
                 if attr.exists():
@@ -307,12 +309,10 @@ class Services:
         run("busctl", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig")
         run("udevadm", "control", "--reload-rules")
         if device:
-            for sub in ("tty", "usb"):
-                args = ["--subsystem-match=" + sub]
-                if sub == "usb":
-                    args.extend("--attr-match=" + k + "=" + device[v] for k, v in
-                                (("idVendor","vid"), ("idProduct","pid"), ("serial","serial")))
-                run("udevadm", "trigger", "--action=change", *args)
+            found = selected_device(device)
+            if found:
+                for path in (Path("/sys/class/tty") / found["tty"], Path("/sys/bus/usb/devices") / found["port"]):
+                    run("udevadm","trigger","--action=change",path.resolve())
             run("udevadm", "trigger", "--action=change", "--subsystem-match=misc", "--sysname-match=uinput")
             run("udevadm", "settle", "--timeout=10")
 
@@ -362,6 +362,11 @@ def historical(root, old):
 def render(root, bundle, work, device, desktop):
     stage = work / "integration"
     stage.mkdir()
+    retained = rooted(root, RETAINED)
+    if retained.exists() and not any(rooted(root,p).exists() for p in (LIVE,BACKUP)):
+        record = read_record(retained)
+        for item, key in ((LIVE,"policy"), (BACKUP,"backup")):
+            write(rooted(stage,item), bytes.fromhex(record[key]))
     for item in (LIVE, BACKUP):
         src = plain(rooted(root, item))
         if src.exists():
@@ -407,12 +412,24 @@ class Transaction:
 
     @contextlib.contextmanager
     def lock(self):
-        self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        s = self.state.stat()
-        require(s.st_uid == os.geteuid() and s.st_mode & 0o077 == 0, "Unsafe installer state directory")
-        with (self.state / "lock").open("a") as f:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield
+        # A stable inode serializes creation and final removal of installer state.
+        self.state.parent.mkdir(parents=True,exist_ok=True)
+        parent = os.open(self.state.parent,os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(parent,fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.state.mkdir(mode=0o700, exist_ok=True)
+            st = self.state.stat()
+            require(st.st_uid == os.geteuid() and st.st_mode & 0o077 == 0, "Unsafe installer state directory")
+            lock = plain(self.state / "lock")
+            with lock.open("a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                yield
+            if set(self.state.iterdir()) == {lock}:
+                lock.unlink()
+                self.state.rmdir()
+                os.fsync(parent)
+        finally:
+            os.close(parent)
 
     @contextlib.contextmanager
     def workspace(self):
@@ -431,6 +448,12 @@ class Transaction:
         if not self.journal.exists():
             return
         j = json.loads(self.journal.read_bytes())
+        if j["phase"] == "remove":
+            remove_installation(self,j["action"],replay=True)
+            return
+        if j["phase"] == "repair":
+            repair(self)
+            return
         if j["phase"] == "committed":
             self.journal.unlink()
             sync(self.state)
@@ -580,8 +603,13 @@ class Transaction:
                 else:
                     raise ValueError("Service group exists without matching account")
             else:
-                require(prior and existing.pw_uid > 0 and existing.pw_gid > 0 and existing.pw_dir == str(DATA) and existing.pw_shell.endswith("/nologin")
-                        and grp.getgrgid(existing.pw_gid).gr_name == APP, "Unrecognized existing service account")
+                require(existing.pw_uid > 0 and existing.pw_gid > 0 and existing.pw_dir == str(DATA)
+                        and existing.pw_shell.endswith("/nologin") and grp.getgrgid(existing.pw_gid).gr_name == APP,
+                        "Unrecognized existing service account")
+                if not prior:
+                    require(not DATA.exists(), "Existing service home requires ownership review")
+                    # A retained historical identity can be reused only after checking exclusivity.
+                    check_exclusive_account(existing.pw_uid, existing.pw_gid)
         if previous and previous["source_sha"] == rec["source_sha"]:
             require(previous["runtime_sha256"] == rec["sha256"], "Conflicting archive for installed release identity")
         if previous and previous["runtime_sha256"] == rec["sha256"] and prior == device and all(
@@ -592,6 +620,9 @@ class Transaction:
                 self.system.health()
             return previous
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if not device:
+            require(not any(os.path.lexists(rooted(root,p)) for p in managed_directories()),
+                    "Unexpected pre-existing service directories for unpaired setup")
         journal = dict(phase="staging", previous=prev, services=states, device=device,
                        candidate=rec["source_sha"], created=not dest.exists(), tree=tree)
         save(self.journal, journal)
@@ -626,6 +657,7 @@ class Transaction:
                 st = p.stat() if p.exists() else None
                 directories[str(directory)] = [stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid] if st else None
             journal.update(phase="activation", files=files, directories=directories)
+            original_usb = previous.get("original_usb") if prior else usb_policy(root,device)
             if root == Path("/") and device:
                 journal["wake"] = self.system.wake_state(device)
                 try:
@@ -678,6 +710,7 @@ class Transaction:
                     self.system.health()
             receipt = dict(schema=1, version=rec["version"], source_sha=rec["source_sha"],
                            runtime_sha256=rec["sha256"], release_files=tree, integration=integration,
+                           original_usb=original_usb, applied_usb=usb_policy(root,device), owned_cache=previous.get("owned_cache", migration or not rooted(root,CACHE).exists()),
                            current=str(CURRENT), target="releases/" + rec["source_sha"], device=device,
                            desktop_user=desktop, account=account, services=self.system.state(),
                            historical_desktop_files=gui, account_uid_gid=owner,
@@ -691,10 +724,531 @@ class Transaction:
             journal["phase"] = "committed"
             save(self.journal, journal)
             self.restore()
+            if device:
+                rooted(root,RETAINED).unlink(missing_ok=True)
             return receipt
         except Exception:
             self.restore()
             raise
+
+
+RETAINED = STATE / "retained-settings.json"
+CACHE = DATA / "physical-address"
+
+
+def read_record(path):
+    st = plain(path).stat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and
+            stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1,
+            f"Unsafe maintenance record: {path}")
+    return json.loads(path.read_bytes())
+
+
+def verified_release(root, receipt):
+    sha = receipt["source_sha"]
+    require(receipt["schema"] == 1 and re.fullmatch("[a-f0-9]{40}", sha)
+            and receipt["target"] == "releases/" + sha and receipt["current"] == str(CURRENT),
+            "Invalid runtime receipt")
+    return plain(rooted(root, BASE / "releases" / sha))
+
+
+def relative_name(name):
+    require(isinstance(name, str) and name and all(x not in ("", ".", "..") for x in name.split("/")),
+            "Unsafe inventory path")
+    return Path(name)
+
+
+def regular_hash(path, uid):
+    st = plain(path).lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1,
+            f"Unexpected type or ownership: {path}")
+    return digest(path)
+
+
+def account_removal(receipt):
+    if receipt.get("account") != "created":
+        return
+    uid, gid = receipt["account_uid_gid"]
+    return check_exclusive_account(uid,gid)
+
+
+def check_exclusive_account(uid,gid):
+    require(uid > 0 and gid > 0, "Invalid service UID/GID")
+    try:
+        user = pwd.getpwnam(APP)
+    except KeyError:
+        user = None
+    try:
+        group = grp.getgrgid(gid)
+    except KeyError:
+        group = None
+    if group:
+        require(group.gr_name == APP and not (set(group.gr_mem) - {APP}) and
+                not any(p.pw_gid == gid and p.pw_name != APP for p in pwd.getpwall()),
+                "Shared or reassigned group; administrator review required")
+    if user:
+        require(group and (user.pw_uid, user.pw_gid) == (uid, gid) and user.pw_dir == str(DATA)
+                and user.pw_shell.endswith("/nologin") and os.getgrouplist(APP, gid) == [gid],
+                "Changed service account; administrator review required")
+    return user, group
+
+
+def node_policy(path):
+    s = path.stat()
+    acl = run("getfacl","-cpn",path,capture_output=True,text=True).stdout.strip()
+    require(stat.S_ISCHR(s.st_mode), f"Unexpected device node: {path}")
+    return dict(uid=s.st_uid,gid=s.st_gid,mode=stat.S_IMODE(s.st_mode),acl=acl,
+                inode=s.st_ino,rdev=s.st_rdev)
+
+
+def selected_device(device):
+    # Udev can remove a device between enumeration and the targeted trigger.
+    try:
+        return next((d for d in discover(Path("/"), device) if identity(d) == device), None)
+    except FileNotFoundError:
+        return None
+
+
+def usb_policy(root, device):
+    if root != Path("/") or not device:
+        return None
+    found = selected_device(device)
+    if not found:
+        return None
+    usb = Path("/sys/bus/usb/devices") / found["port"]
+    return dict(wake=(usb / "power/wakeup").read_text().strip(), port=found["port"],
+                enumeration=(usb / "devnum").read_text().strip(), boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                tty=node_policy(Path("/dev") / found["tty"]), uinput=node_policy(Path("/dev/uinput")))
+
+
+def restore_node(path, before, applied):
+    if not before or not applied or not path.exists():
+        return
+    actual = node_policy(path)
+    if actual == before or actual != applied or any(before[k] != actual[k] for k in ("rdev","inode")):
+        return
+    # O_PATH pins the character device without opening its serial/input endpoint.
+    fd = os.open(path,os.O_PATH | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        require(stat.S_ISCHR(st.st_mode) and st.st_rdev == actual["rdev"] and st.st_ino == actual["inode"],
+                f"Device changed during permission recovery: {path}")
+        pinned = Path("/proc/self/fd") / str(fd)
+        os.chown(pinned,before["uid"],before["gid"])
+        os.chmod(pinned,before["mode"])
+        run("setfacl","--set-file=-",pinned,input=before["acl"]+"\n",text=True,pass_fds=(fd,))
+    finally:
+        os.close(fd)
+    require(node_policy(path) == before,f"Stock ACL verification failed: {path}")
+
+
+def restore_device_policy(tx, receipt):
+    device = receipt.get("device")
+    if not device:
+        return
+    tx.system.reload(device)
+    if tx.root != Path("/"):
+        return
+    before = receipt.get("original_usb")
+    now = usb_policy(tx.root, device)
+    applied = receipt.get("applied_usb")
+    if before and applied and before["boot"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+        restore_node(Path("/dev/uinput"),before["uinput"],applied["uinput"])
+    if now and before and all(now[k] == before[k] for k in ("port","enumeration","boot")):
+        found = selected_device(device)
+        if found and applied:
+            restore_node(Path("/dev") / found["tty"], before["tty"], applied["tty"])
+        if now["wake"] == "enabled" and before["wake"] in ("enabled","disabled"):
+            tx.system.wake_state(device, before["wake"])
+        if usb_policy(tx.root, device) == before:
+            print("Selected tty, uinput ACL and wake state match the pre-install snapshot.")
+            return
+    print("Stock policy needs confirmation. Reconnect the selected Injector and inspect tty/uinput ACLs and wake.")
+    if receipt.get("account") == "created":
+        uid,gid = receipt["account_uid_gid"]
+        for p in [Path("/dev/uinput"), *[Path("/dev")/d["tty"] for d in discover(tx.root,device) if identity(d)==device]]:
+            if p.exists():
+                effective = node_policy(p)
+                require(effective["uid"] != uid and effective["gid"] != gid and
+                        f"user:{uid}:" not in effective["acl"] and f"group:{gid}:" not in effective["acl"],
+                        f"Device still references the service identity: {p}. Re-enumerate under stock rules, then recover.")
+
+
+def removal_inventory(tx, r, replay=False):
+    root = tx.root
+    release = verified_release(root, r)
+    pointer_value = current(root) if os.path.lexists(rooted(root, CURRENT)) else None
+    require(pointer_value == r["target"] or replay and pointer_value is None, "Active release differs from receipt")
+    uid = os.geteuid()
+    files = {}
+    dirs = set()
+    def record(path, sha, owner=uid):
+        if os.path.lexists(path):
+            require(regular_hash(path, owner) == sha, f"Modified owned file: {path}")
+            files[path] = (sha, owner)
+    def tree(base, inventory, owner):
+        plain(base)
+        require(isinstance(inventory, dict) and inventory, "Missing component inventory")
+        expected = {relative_name(name): spec for name, spec in inventory.items()}
+        if base.exists():
+            require(base.is_dir() and base.stat().st_uid == owner, f"Unexpected component root: {base}")
+            for p in base.rglob("*"):
+                rel = p.relative_to(base)
+                require(rel in expected, f"Foreign entry requires review: {p}")
+                mode, sha = expected[rel]
+                require(stat.S_IMODE(p.lstat().st_mode) == mode, f"Mode changed: {p}")
+                if sha is None:
+                    require(plain(p).is_dir() and p.stat().st_uid == owner, f"Unexpected directory: {p}")
+                    dirs.add(p)
+                else:
+                    record(p, sha, owner)
+            dirs.add(base)
+    releases = dict(r.get("retained_releases", {}))
+    releases[r["target"]] = r["release_files"]
+    for name, inventory in releases.items():
+        require(re.fullmatch("releases/[0-9a-f]{40}", name), "Invalid retained release path")
+        tree(release.parent.parent / name, inventory, uid)
+    if release.parent.exists():
+        for p in release.parent.iterdir():
+            require("releases/" + p.name in releases, f"Unreceipted historical release: {p}")
+    integration = r["integration"]
+    require(set(integration) == ({str(p) for p in FILES} if r["device"] else set()),
+            "Invalid integration inventory")
+    require(r.get("account") in (None,"created","preexisting"), "Invalid account provenance")
+    service_uid = (r.get("account_uid_gid") or [uid])[0]
+    for name, sha in integration.items():
+        item = Path(name)
+        p = rooted(root, item)
+        if item in (LIVE, BACKUP) and os.path.lexists(p):
+            sha = regular_hash(p, service_uid)
+        record(p, sha, service_uid if item in (LIVE, BACKUP) else uid)
+    cache = rooted(root, CACHE)
+    if os.path.lexists(cache):
+        # C1 records the concrete cache argument in the attested service unit.
+        cache_claim = r.get("owned_cache")
+        if cache_claim is None and r["device"]:
+            unit = plain(rooted(root,Path("/etc/systemd/system")/UNITS[0]))
+            cache_claim = unit.exists() and digest(unit) == integration[str(Path("/etc/systemd/system")/UNITS[0])] and ("--pa-cache " + str(CACHE) + " ") in unit.read_text()
+        require(r["device"] and cache_claim, f"Unverified cache: {cache}")
+        sha = regular_hash(cache, service_uid)
+        require(cache.stat().st_size < 4096 and re.fullmatch(
+            rb"version=2\naddress=[0-9A-Fa-f]{4}\ntopology=topology-v1:[0-9a-f]{16}\n",cache.read_bytes()), "Unrecognized cache contents")
+        record(cache, sha, service_uid)
+    if r.get("historical"):
+        for rel in (".bashrc",".bash_logout",".bash_profile","Desktop/Return.desktop"):
+            p = rooted(root,DATA/rel)
+            if os.path.lexists(p):
+                template = plain(rooted(root,Path("/etc/skel")/rel))
+                record(p, regular_hash(template,uid), service_uid)
+                if rel.startswith("Desktop/"):
+                    dirs.add(p.parent)
+    links = {}
+    for unit in UNITS:
+        unit_path = Path("/etc/systemd/system") / unit
+        p = rooted(root, unit_path.parent / "multi-user.target.wants" / unit)
+        plain(p.parent)
+        if os.path.lexists(p):
+            require(r["device"] and p.is_symlink() and p.lstat().st_uid == uid and
+                    os.readlink(p) in (str(unit_path), "../"+unit), f"Unowned enablement link: {p}")
+            links[p] = os.readlink(p)
+    desktop = r.get("desktop_user")
+    if desktop and (r.get("historical_desktop_files") or r.get("decky")):
+        require(re.fullmatch("[A-Za-z0-9_-]+",desktop) and desktop != "root", "Invalid desktop identity")
+        home = Path(pwd.getpwnam(desktop).pw_dir) if root == Path("/") else root / "home" / desktop
+        desktop_uid = pwd.getpwnam(desktop).pw_uid if root == Path("/") else uid
+        for name, sha in r.get("historical_desktop_files", {}).items():
+            p = Path(name)
+            rel = p.relative_to(home / ".local/share").as_posix()
+            require(rel == "applications/cec-injector-mate.desktop" or re.fullmatch(
+                r"icons/hicolor/(16x16|32x32|48x48|64x64|128x128|256x256|512x512)/apps/cec-injector-mate\.png",rel),
+                "Unexpected desktop integration path")
+            record(p, sha, desktop_uid)
+        plugin = r.get("decky")
+        if plugin:
+            require(plugin["id"] == APP and plugin["created"] is True, "Unrecognized Decky component")
+            tree(home / "homebrew/plugins" / APP, plugin["files"], desktop_uid)
+    else:
+        require(not r.get("historical_desktop_files") and not r.get("decky"), "Missing desktop owner")
+    if not r["device"]:
+        require(not any(os.path.lexists(rooted(root,p)) for p in (*managed_directories(),Path("/run")/APP)),
+                "Unpaired receipt has unexpected service data")
+    for directory in (*managed_directories(), BASE/"releases", BASE, Path("/run")/APP):
+        dirs.add(plain(rooted(root,directory)))
+    allowed = set(files) | dirs | set(links) | {rooted(root,CURRENT)}
+    for p in dirs:
+        if p.exists():
+            require(p.is_dir(), f"Expected directory: {p}")
+            for child in p.iterdir():
+                require(child in allowed, f"Unidentified residual: {child}")
+    if root == Path("/"):
+        account_removal(r)
+    return files, dirs, links
+
+
+def legacy_receipt(tx, catalog, work):
+    """Reconstruct ownership from an independently authenticated historical inventory."""
+    root = tx.root
+    require(not tx.receipt.exists() and not tx.journal.exists(), "Maintenance state already exists")
+    old = current(root)
+    require(old, "No active historical release")
+    device, desktop = historical(root,old)
+    releases = {}
+    for line in catalog.splitlines():
+        sha, name = line.split("  ",1)
+        require(re.fullmatch(r"\./[0-9a-f]{40}/.+",name) and re.fullmatch("[0-9a-f]{64}",sha),
+                "Malformed historical inventory")
+        commit, rel = name[2:].split("/",1)
+        relative_name(rel)
+        files = releases.setdefault("releases/"+commit,{})
+        require(rel not in files, "Duplicate historical inventory entry")
+        files[rel] = sha
+    trees = {}
+    base = rooted(root,BASE)
+    for p in plain(base / "releases").iterdir():
+        name = "releases/" + p.name
+        require(name in releases and plain(p).is_dir(), f"Unrecognized historical release: {p}")
+        inventory = contents(p)
+        actual = {k:v[1] for k,v in inventory.items() if v[1] is not None}
+        require(actual == releases[name], f"Historical release differs from verified catalog: {p}")
+        permitted = {str(d) for k in actual for d in Path(k).parents}
+        require(all(v[1] is not None or k in permitted for k,v in inventory.items()), "Unexpected historical directory")
+        trees[name] = inventory
+    release = base / old
+    stage = render(root,release,work,device,desktop)
+    integration = {}
+    for item in FILES:
+        p = plain(rooted(root,item))
+        if item not in (LIVE,BACKUP):
+            require(p.read_bytes() == rooted(stage,item).read_bytes(), f"Historical integration mismatch: {p}")
+        integration[str(item)] = digest(p)
+    if root == Path("/"):
+        user = pwd.getpwnam(APP)
+        require(user.pw_dir == str(DATA) and user.pw_shell.endswith("/nologin")
+                and grp.getgrgid(user.pw_gid).gr_name == APP, "Unexpected historical account")
+        owner = [user.pw_uid,user.pw_gid]
+        home = Path(pwd.getpwnam(desktop).pw_dir) if desktop else None
+    else:
+        owner = [os.geteuid(),os.getegid()]
+        home = root/"home"/desktop
+    return dict(schema=1,version="historical",source_sha=release.name,current=str(CURRENT),target=old,
+                release_files=trees.pop(old),retained_releases=trees,device=device,desktop_user=desktop,
+                historical_desktop_files=legacy_gui(release,desktop,home), integration=integration,
+                historical=True,account="preexisting",account_uid_gid=owner,owned_cache=True,
+                services=tx.system.state(),units=list(UNITS),components={"runtime":release.name})
+
+
+def authenticated_catalog(kit,key,work):
+    meta = work / "historical-inventory"
+    sig = work / "historical-signature"
+    shutil.copyfile(kit/"release-inventory.sha256",meta)
+    shutil.copyfile(kit/"release-inventory.sha256.sig",sig)
+    run("openssl","pkeyutl","-verify","-rawin","-pubin","-inkey",key,"-in",meta,"-sigfile",sig)
+    return meta.read_text()
+
+
+@contextlib.contextmanager
+def pinned_parent(path):
+    """Traverse directory descriptors without following aliases in a user home."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in path.parent.parts[1:]:
+            nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def remove_verified(path, sha, owner):
+    with pinned_parent(path) as fd:
+        with os.fdopen(os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+            s = os.fstat(f.fileno())
+            require(stat.S_ISREG(s.st_mode) and s.st_uid == owner and s.st_nlink == 1
+                    and hashlib.sha256(f.read()).hexdigest() == sha, f"File changed during removal: {path}")
+            require(os.path.samestat(s,os.stat(path.name,dir_fd=fd,follow_symlinks=False)), f"File replaced: {path}")
+            os.unlink(path.name,dir_fd=fd)
+            os.fsync(fd)
+
+
+def retained_policy(tx, receipt):
+    bundle = verified_release(tx.root,receipt)
+    require(contents(bundle) == receipt["release_files"], "Cannot verify configuration validator")
+    live, backup = (rooted(tx.root,p) for p in (LIVE,BACKUP))
+    run(bundle / "installation/linux/runtime-config-file.sh","check",live,backup)
+    authority = live if live.exists() else backup
+    require(authority.exists(), "No valid configuration to retain")
+    data = authority.read_bytes().hex()
+    return dict(schema=1,policy=data,backup=data)
+
+
+def remove_installation(tx, action, *, dry=False, replay=False, fault=lambda _: None):
+    require(action in ("purge","uninstall"), "Invalid removal operation")
+    retained = rooted(tx.root, RETAINED)
+    if tx.state.exists():
+        allowed = {"lock","receipt.json","transaction.json",RETAINED.name}
+        extra = [p for p in tx.state.iterdir() if p.name not in allowed]
+        require(not extra, f"Unrecognized installer-state residual: {extra}")
+    if not tx.receipt.exists() and not replay:
+        leftovers = [rooted(tx.root,p) for p in (BASE, CONF, DATA, Path("/run") / APP, *FILES) if os.path.lexists(rooted(tx.root,p))]
+        require(not leftovers, f"No ownership receipt; review historical or residual paths: {leftovers}")
+        if retained.exists() and action == "purge":
+            read_record(retained)
+            print("Remove retained policy:", retained)
+            if not dry:
+                retained.unlink()
+                sync(tx.state)
+        return
+    r = read_record(tx.journal)["receipt"] if replay else read_record(tx.receipt)
+    files, dirs, links = removal_inventory(tx, r, replay)
+    for path in sorted(set(files) | dirs | set(links) | {rooted(tx.root,CURRENT)}):
+        print("Remove if owned:",path)
+    print("Service identity:",r.get("account") or "absent")
+    print("Retained settings:", "remove" if action == "purge" else "preserve under " + str(RETAINED))
+    if action == "uninstall" and r["device"] and not replay:
+        retained_policy(tx,r)
+    if dry:
+        return
+    if r.get("account") == "preexisting":
+        print("Preserve historical or pre-existing account/group:", APP)
+    if not replay:
+        if rooted(tx.root,CACHE) in files:
+            r["owned_cache"] = True
+        save(tx.journal,dict(phase="remove", action=action, receipt=r))
+    if r["device"]:
+        if tx.root == Path("/"):
+            if Path("/etc/systemd/system",UNITS[1]).exists():
+                boot = run("systemctl","show","--property=ActiveState","--value",UNITS[1],
+                           capture_output=True,text=True).stdout.strip()
+                require(boot in ("inactive","failed"), "Wait for the Boot service to finish before removal")
+            for unit in UNITS:
+                fragment = run("systemctl","show","-p","FragmentPath","--value",unit,capture_output=True,text=True).stdout.strip() if rooted(tx.root,Path("/etc/systemd/system")/unit).exists() else ""
+                require(fragment in ("","/etc/systemd/system/"+unit), f"Foreign effective unit: {unit}")
+                if fragment:
+                    overrides = run("systemctl","show","-p","DropInPaths","--value",unit,capture_output=True,text=True)
+                    require(not overrides.stdout.strip(), f"Review service overrides before removal: {unit}")
+        if tx.system.state()["active"]:
+            require(tx.root != Path("/") or Path("/etc/systemd/system",UNITS[0]).is_file(),
+                    "Active service has no owned definition")
+            tx.system.stop()
+        fault("stop")
+        if tx.root != Path("/") and any(tx.system.state()["enabled"]):
+            tx.system.enable([False,False])
+    files, dirs, links = removal_inventory(tx,r,True)
+    if action == "uninstall" and r["device"]:
+        journal = read_record(tx.journal)
+        if not journal.get("settings_saved"):
+            save(retained,retained_policy(tx,r))
+            journal["settings_saved"] = True
+            save(tx.journal,journal)
+        else:
+            read_record(retained)
+    for p,target in links.items():
+        require(p.is_symlink() and os.readlink(p) == target, f"Changed enablement link: {p}")
+        p.unlink()
+        sync(p.parent)
+    active = rooted(tx.root,CURRENT)
+    if os.path.lexists(active):
+        pointer(tx.root,None)
+    for p,(sha,owner) in files.items():
+        remove_verified(p,sha,owner)
+        fault("file")
+    for p in sorted(dirs,key=lambda p:-len(p.parts)):
+        if p.is_dir():
+            with pinned_parent(p) as fd:
+                os.rmdir(p.name,dir_fd=fd)
+                os.fsync(fd)
+    restore_device_policy(tx,r)
+    if tx.root == Path("/") and r.get("account") == "created":
+        user, group = account_removal(r)
+        if user:
+            run("userdel",APP)
+        _, group = account_removal(r)
+        if group:
+            run("groupdel",APP)
+    if action == "purge":
+        retained.unlink(missing_ok=True)
+    tx.receipt.unlink(missing_ok=True)
+    sync(tx.state)
+    tx.journal.unlink()
+    sync(tx.state)
+
+
+def repair(tx):
+    r = read_record(tx.receipt)
+    release = verified_release(tx.root,r)
+    active = current(tx.root)
+    require(active in (None,r["target"]) and contents(release) == r["release_files"],
+            "Repair requires an intact installed release and an unambiguous active pointer")
+    if not r["device"]:
+        require(not r["integration"] and not any(os.path.lexists(rooted(tx.root,p)) for p in FILES),
+                "Unexpected paired integration in an unpaired installation")
+        if active is None:
+            save(tx.journal,dict(phase="repair"))
+            pointer(tx.root,r["target"])
+            print("Restored active pointer:",r["target"])
+        tx.journal.unlink(missing_ok=True)
+        sync(tx.state)
+        print("Verified unpaired runtime.")
+        return
+    require(set(r["integration"]) == {str(p) for p in FILES}, "Invalid repair inventory")
+    if tx.root == Path("/"):
+        user = pwd.getpwnam(APP)
+        require(r["account_uid_gid"] == [user.pw_uid,user.pw_gid] and user.pw_dir == str(DATA),
+                "Changed service account")
+        visible = selected_device(r["device"])
+        print("Paired Injector:", "present" if visible else "disconnected")
+    require(any(rooted(tx.root,p).is_file() for p in (LIVE,BACKUP)), "Both configuration copies missing")
+    with tx.workspace() as work:
+        stage = render(tx.root,release,work,r["device"],r["desktop_user"])
+        planned = []
+        for item in FILES:
+            p = plain(rooted(tx.root,item))
+            desired = rooted(stage,item)
+            if item not in (LIVE,BACKUP):
+                require(digest(desired) == r["integration"][str(item)], f"Receipt mismatch: {item}")
+            if p.exists():
+                expected_owner = (r.get("account_uid_gid") or [os.geteuid()])[0] if item in (LIVE,BACKUP) else os.geteuid()
+                regular_hash(p,expected_owner)
+                require(stat.S_IMODE(p.stat().st_mode) == stat.S_IMODE(desired.stat().st_mode),
+                        f"Unexpected mode: {p}")
+                if p.read_bytes() == desired.read_bytes():
+                    continue
+            require(not p.exists() or item == BACKUP, f"Externally modified integration: {p}")
+            planned.append(item)
+        journal = read_record(tx.journal) if tx.journal.exists() else dict(
+            phase="repair", resume=tx.system.state()["active"] and any(i in planned for i in (LIVE,BACKUP)))
+        save(tx.journal,journal)
+        if journal.get("resume") and tx.system.state()["active"]:
+            tx.system.stop()
+            shutil.rmtree(stage)
+            stage = render(tx.root,release,work,r["device"],r["desktop_user"])
+        if active is None:
+            pointer(tx.root,r["target"])
+            print("Restored active pointer:",r["target"])
+        for item in planned:
+            p = rooted(tx.root,item)
+            src = rooted(stage,item)
+            if item in (LIVE,BACKUP) and not p.parent.exists():
+                plain(p.parent).mkdir(parents=True,mode=0o700)
+                if r["account_uid_gid"]:
+                    os.chown(p.parent,*r["account_uid_gid"])
+            write(p,src.read_bytes(),stat.S_IMODE(src.stat().st_mode),r["account_uid_gid"] if item in (LIVE,BACKUP) else None)
+            print("Repaired",p)
+        if tx.root == Path("/"):
+            tx.system.reload(r["device"])
+            for unit, enabled in zip(UNITS,r["services"]["enabled"]):
+                link = Path("/etc/systemd/system/multi-user.target.wants") / unit
+                if os.path.lexists(link):
+                    require(link.is_symlink() and os.readlink(link) in ("/etc/systemd/system/"+unit,"../"+unit),
+                            f"Unowned enablement link: {link}")
+                elif enabled:
+                    run("systemctl","enable",unit)
+                    print("Restored enablement:",unit)
+        if journal.get("resume") and not tx.system.state()["active"]:
+            tx.system.start()
+        tx.journal.unlink()
+        sync(tx.state)
 
 
 def choose(devices, args):
@@ -742,7 +1296,11 @@ def elevate(args, kit, selection=None):
     sig = (kit / "mate-install.py.sig").read_bytes()
     require(len(sig) == 64, "Expected Ed25519 installer signature")
     argv = ["sudo","--","/usr/bin/python3","-I","-c",PRIVILEGED_BOOTSTRAP,str(key),sig.hex(),
-            args.action,"--kit",str(kit),"--yes"]
+            args.action,"--kit",str(kit)]
+    if args.yes or args.action in ("install","finish-pairing"):
+        argv.append("--yes")
+    if args.confirm:
+        argv.extend(["--confirm", args.confirm])
     if args.development:
         argv.append("--development")
     argv.extend(["--serial", selection["serial"]] if selection else ["--unpaired"])
@@ -751,22 +1309,64 @@ def elevate(args, kit, selection=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install","finish-pairing","inspect","status","recover"), default="install", nargs="?")
+    parser.add_argument("action", choices=("install","finish-pairing","inspect","status","recover","repair","uninstall","purge","dry-run-cleanup","adopt-historical","inspect-historical","menu"), default="install", nargs="?")
     parser.add_argument("--kit", type=Path, required=True)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--serial")
     group.add_argument("--unpaired", action="store_true")
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--development", action="store_true")
+    parser.add_argument("--confirm",choices=("purge","uninstall"))
     args = parser.parse_args()
+    if args.action == "menu":
+        actions = ("install","finish-pairing","inspect","status","repair","dry-run-cleanup","uninstall","purge","recover")
+        print("Choose an operation:", ", ".join(actions))
+        args.action = input("Operation [install]: ").strip() or "install"
+        require(args.action in actions, "Unknown operation")
     kit = args.kit.resolve()
     root = Path("/")
     tx = Transaction(root, Services())
+    if args.action in ("adopt-historical","inspect-historical"):
+        if os.geteuid() != 0:
+            elevate(args,kit)
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            catalog = authenticated_catalog(kit, DEV_TRUST if args.development else TRUST, work)
+            with tx.lock() if args.action == "adopt-historical" else contextlib.nullcontext():
+                record = legacy_receipt(tx,catalog,work)
+                files,dirs,links = removal_inventory(tx,record)
+                print("Verified historical inventory:", *sorted(set(files)|dirs|set(links)),sep="\n")
+                if args.action == "adopt-historical":
+                    save(tx.receipt,record)
+        return
+    if args.action in ("repair","uninstall","purge","dry-run-cleanup"):
+        if args.action in ("uninstall","purge") and args.yes:
+            require(args.confirm == args.action, "Noninteractive removal requires --yes --confirm ACTION")
+        if os.geteuid() != 0:
+            elevate(args,kit)
+            return
+        if args.action == "dry-run-cleanup":
+            remove_installation(tx,"purge",dry=True)
+            return
+        with tx.lock():
+            require(not tx.journal.exists(), "Pending transaction: use recover first")
+            if args.action == "repair":
+                repair(tx)
+            else:
+                remove_installation(tx,args.action,dry=True)
+                if not args.yes:
+                    with open("/dev/tty") as tty:
+                        print("Type " + args.action + " to proceed: ",end="",flush=True)
+                        require(tty.readline().strip() == args.action, "Removal cancelled")
+                remove_installation(tx,args.action)
+                print("Completed:", args.action)
+        return
     if args.action in ("status", "recover") and tx.state.exists() and os.geteuid() != 0:
         elevate(args, kit)
         return
     if args.action == "recover":
-        if tx.journal.exists():
+        if tx.state.exists():
             with tx.lock():
                 tx.restore()
         print("No incomplete transaction remains.")
@@ -825,6 +1425,9 @@ def main():
         elevate(args, kit, selection)
         return
     with tx.lock():
+        if tx.journal.exists():
+            require(read_record(tx.journal).get("phase") not in ("remove","repair"),
+                    "Finish the pending maintenance operation with recover before installing")
         tx.restore()
         with tx.workspace() as work:
             rec, archive = authenticate(kit, work, key, args.development)
