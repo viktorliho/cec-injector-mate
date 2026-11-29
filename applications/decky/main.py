@@ -30,3 +30,16 @@ class Plugin:
 
     async def get_configuration(self):
         return (await self.get_snapshot()).get("configuration")
+
+    async def read_settings(self, context):
+        return await self.client.configuration(context)
+
+    async def apply_settings(self, context, revision, values):
+        return await self.client.apply(context, revision, values)
+
+    async def request_action(self, context, action):
+        return await self.client.action(context, action)
+
+    async def export_diagnostics(self):
+        from mate_decky.diagnostics import export
+        return export(decky.DECKY_USER_HOME, self.client.state)

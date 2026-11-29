@@ -1,5 +1,6 @@
 """One owned system bus connection, one snapshot worker and one notification slot."""
 import asyncio
+import secrets
 from contextlib import suppress
 from pathlib import Path
 
@@ -13,10 +14,11 @@ DRIVER = "/org/freedesktop/DBus"
 NAME = "org.cecinjector.Mate"
 PATH = "/org/cecinjector/Mate"
 IFACE = NAME + "1"
+ACTION_TIMEOUT = 10
 RULES = (
     f"type='signal',sender='{BROKER}',path='{DRIVER}',interface='{BROKER}',member='NameOwnerChanged',arg0='{NAME}'",
     *(f"type='signal',sender='{NAME}',path='{PATH}',interface='{IFACE}',member='{member}'"
-      for member in ("StatusChanged", "ConfigurationChanged")),
+      for member in ("StatusChanged", "ConfigurationChanged", "ActionCompleted")),
 )
 
 
@@ -61,10 +63,13 @@ class Client:
         self.refresh = asyncio.Event()
         self.owner = None
         self.sequence = 0
+        self.context = None
+        self.pending = None
+        self.action_state = {"result": "idle"}
 
     def publish(self, state):
         self.sequence += 1
-        self.state = dict(state, sequence=self.sequence)
+        self.state = dict(state, sequence=self.sequence, action=self.action_state)
         self.changed.set()
 
     async def notify(self):
@@ -79,11 +84,27 @@ class Client:
             return
         if (m.sender, m.path, m.interface, m.member, m.signature) == (
                 BROKER, DRIVER, BROKER, "NameOwnerChanged", "sss") and m.body[0] == NAME:
-            self.owner = None
+            self.invalidate()
             self.publish({"state": "connecting"})
             if self.fetch:
                 self.fetch.cancel()
             self.refresh.set()
+        elif (self.pending and m.sender == self.owner and m.path == PATH and m.interface == IFACE
+              and m.member == "ActionCompleted" and m.signature == "a{sv}"):
+            data = m.body[0]
+            try:
+                if (contract.field(data, "schema_version", "u") != 1 or
+                        contract.field(data, "action", "s") != self.pending["name"]):
+                    return
+                ident = contract.field(data, "request_id", "x")
+                result = contract.field(data, "result", "s")
+            except contract.Incompatible:
+                return
+            pending = self.pending
+            if pending["id"] == ident and not pending["done"].done():
+                pending["done"].set_result(result)
+            elif pending["id"] is None and len(pending["early"]) < 16:
+                pending["early"].setdefault(ident, result)
         elif (self.owner and m.sender == self.owner and m.path == PATH and
               m.interface == IFACE and m.member in ("StatusChanged", "ConfigurationChanged")):
             self.refresh.set()
@@ -99,8 +120,12 @@ class Client:
             return
         if reply.signature != "s" or not reply.body[0].startswith(":"):
             raise contract.Incompatible("Invalid service owner.")
-        owner = self.owner = reply.body[0]
-        state = {"state": "ready"}
+        owner = reply.body[0]
+        if owner != self.owner:
+            self.invalidate()
+            self.owner = owner
+            self.context = secrets.token_hex(16)
+        state = {"state": "ready", "context": self.context}
         for method, key, decode in (("GetVersionInfo", "version", contract.version),
                                     ("GetStatus", "status", contract.status),
                                     ("GetCapabilities", "capabilities", contract.capabilities),
@@ -117,6 +142,102 @@ class Client:
                 raise contract.Incompatible("Unexpected reply type for " + method)
             state[key] = decode(reply.body[0])
         self.publish(state)
+
+    def invalidate(self):
+        self.owner = self.context = None
+        if self.pending and not self.pending["done"].done():
+            self.pending["done"].set_result("unknown")
+
+    def compatible(self, context):
+        return (self.bus is not None and self.owner and context and self.context == context
+                and self.state.get("context") == context and self.state["state"] == "ready")
+
+    async def mutation_ready(self, context):
+        if not self.compatible(context):
+            return False
+        owner = self.owner
+        try:
+            current = await call(self.bus, BROKER, DRIVER, BROKER, "GetNameOwner", "s", [NAME])
+            if current.signature != "s" or current.body != [owner] or not self.compatible(context):
+                return False
+            version = await call(self.bus, owner, PATH, IFACE, "GetVersionInfo")
+            if version.signature != "a{sv}":
+                return False
+            contract.version(version.body[0])
+            return self.compatible(context)
+        except (OSError, EOFError, BusError, asyncio.TimeoutError, contract.Incompatible):
+            self.refresh.set()
+            return False
+
+    async def configuration(self, context):
+        if not self.compatible(context):
+            return {"result": "unavailable"}
+        try:
+            reply = await call(self.bus, self.owner, PATH, IFACE, "GetConfiguration")
+            if reply.signature != "a{sv}" or not self.compatible(context):
+                return {"result": "unavailable"}
+            data = contract.config(reply.body[0])
+            if data["remote_profile"] != "steamos-parity":
+                return {"result": "incompatible"}
+            return {"result": "success", "configuration": data}
+        except (OSError, EOFError, BusError, asyncio.TimeoutError, contract.Incompatible):
+            return {"result": "unavailable"}
+
+    async def apply(self, context, revision, values):
+        try:
+            base, data = contract.writable(revision, values)
+        except ValueError:
+            return {"result": "invalid"}
+        if not await self.mutation_ready(context):
+            return {"result": "unavailable"}
+        try:
+            reply = await call(self.bus, self.owner, PATH, IFACE, "SetConfiguration", "ta{sv}", [base, data])
+            if not self.compatible(context) or reply.signature != "sts":
+                return {"result": "unknown"}
+            result, actual, _ = reply.body
+            if result == "rejected" and actual != base:
+                result = "conflict"
+            self.refresh.set()
+            latest = await self.configuration(context)
+            return {"result": result, "configuration": latest.get("configuration")}
+        except BusError as error:
+            return {"result": "permission_denied" if str(error) == BROKER + ".Error.AccessDenied" else "unknown"}
+        except (OSError, EOFError, asyncio.TimeoutError):
+            return {"result": "unknown"}
+
+    async def action(self, context, name):
+        if name not in ("power_on_tv", "standby_tv", "make_active_source"):
+            return {"result": "invalid"}
+        if not await self.mutation_ready(context) or not self.state["status"]["connected"]:
+            return {"result": "unavailable"}
+        if self.pending:
+            return {"result": "busy"}
+        pending = self.pending = {"name": name, "id": None, "early": {},
+                                  "done": asyncio.get_running_loop().create_future()}
+        self.action_state = {"name": name, "result": "pending"}
+        self.publish(self.state)
+        result = "unknown"
+        try:
+            reply = await call(self.bus, self.owner, PATH, IFACE, "RequestAction", "s", [name])
+            if self.compatible(context) and reply.signature == "x" and reply.body[0] > 0:
+                ident = pending["id"] = reply.body[0]
+                if ident in pending["early"] and not pending["done"].done():
+                    pending["done"].set_result(pending["early"][ident])
+                result = await asyncio.wait_for(pending["done"], ACTION_TIMEOUT)
+                if result == "timeout":
+                    result = "unknown"
+        except BusError as error:
+            if str(error) == BROKER + ".Error.AccessDenied":
+                result = "permission_denied"
+            elif str(error) == BROKER + ".Error.Failed":
+                result = "rejected"
+        except (OSError, EOFError, asyncio.TimeoutError):
+            pass
+        finally:
+            self.pending = None
+            self.action_state = {"name": name, "result": result}
+            self.publish(self.state)
+        return self.action_state
 
     async def connected(self):
         bus = self.bus = self.factory()
@@ -162,7 +283,7 @@ class Client:
             except (OSError, EOFError, BusError, AuthError, asyncio.TimeoutError, ValueError):
                 pass
             finally:
-                self.owner = None
+                self.invalidate()
                 if self.bus:
                     self.bus.remove_message_handler(self.signal)
                     await close_bus(self.bus)
@@ -178,6 +299,7 @@ class Client:
             self.refresh.set()
 
     async def close(self):
+        self.invalidate()
         tasks = [t for t in (self.worker, self.publisher) if t]
         for task in tasks:
             task.cancel()

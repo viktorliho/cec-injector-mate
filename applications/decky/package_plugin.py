@@ -59,7 +59,7 @@ def payload(identity, cache):
     names = {"LICENSE": ROOT / "LICENSE", "licenses/template.txt": HERE / "TEMPLATE-LICENSE",
              "licenses/decky-api.txt": HERE / "node_modules/@decky/api/LICENSE",
              "licenses/tslib.txt": HERE / "node_modules/tslib/LICENSE.txt"}
-    for name in ("main.py", "py_modules/mate_decky/client.py", "py_modules/mate_decky/contract.py"):
+    for name in ("main.py", "py_modules/mate_decky/client.py", "py_modules/mate_decky/contract.py", "py_modules/mate_decky/diagnostics.py"):
         names[name] = HERE / name
     files.update({name: path.read_bytes() for name, path in names.items()})
     js = (HERE / "dist/index.js").read_bytes()

@@ -50,7 +50,8 @@ class Contract(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / "main.py").read_text()
         methods = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef)).body
         self.assertEqual({n.name for n in methods}, {"_main", "_unload", "get_snapshot", "refresh_status",
-                                                     "get_version", "get_capabilities", "get_configuration"})
+                                                     "get_version", "get_capabilities", "get_configuration", "read_settings",
+                                                     "apply_settings", "request_action", "export_diagnostics"})
 
 
 class Lifecycle(unittest.IsolatedAsyncioTestCase):
