@@ -1,0 +1,166 @@
+import copy
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from identity import product
+from release import CATALOG, SECTIONS, assemble, canonical, digest, load, record, verify
+
+
+class VersionTests(unittest.TestCase):
+    def test_channels(self):
+        sha = "a" * 40
+        self.assertEqual(product("0.1.0", sha)["version"], "0.1.0-dev+g" + sha)
+        for version, channel in (("0.1.0", "stable"), ("0.1.0-rc.1", "candidate")):
+            self.assertEqual(product(version, sha, "v" + version)["channel"], channel)
+
+    def test_invalid(self):
+        for version in ["01.0.0", "1.0", "1.0.0-rc.01", "1.0.0-rc.0", "v0.1.0", "1.0.0+bad", "1.0.0\n"]:
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                product(version, "a" * 40)
+
+    def test_tag_mismatch(self):
+        for tag in ("v1.0.0", "0.1.0", "../v0.1.0"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                product("0.1.0", "a" * 40, tag)
+
+
+class AssemblyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.inputs = self.root / "inputs"
+        self.inputs.mkdir()
+        self.output = self.root / "release"
+        self.catalog = load(CATALOG)
+        self.row = self.catalog["distributions"][0]
+        self.identity = product("0.1.0-rc.1", "a" * 40, "v0.1.0-rc.1")
+        self.evidence = {}
+        self.previous = []
+        self.populate(self.row)
+        self.editorial = dict.fromkeys(SECTIONS, "Synthetic test text.")
+
+    def populate(self, row):
+        files = {}
+        for role, template in row["components"].items():
+            path = self.inputs / template.replace("{version}", self.identity["version"])
+            path.write_text("Synthetic fixture " + role)
+            r = record(path, self.identity, row["id"], role, {"recipe": "synthetic-test", "inputs": {"fixture": 1}})
+            files[path.name] = r["sha256"]
+            (self.inputs / (path.name + ".record.json")).write_bytes(canonical(r))
+        self.evidence[row["id"]] = {"source_sha": self.identity["source_sha"], "artifacts": files,
+            "checks": {k: {"status": "success", "reference": "fixture"}
+                       for k in row["jobs"] + row["evidence"] + row["stable_evidence"]}}
+
+    def build(self):
+        (self.inputs / "evidence.json").write_bytes(canonical(self.evidence))
+        (self.inputs / "editorial.json").write_bytes(canonical(self.editorial))
+        assemble(self.identity, self.catalog, self.inputs, self.output, self.previous)
+
+    def path(self, role):
+        return self.inputs / self.row["components"][role].replace("{version}", self.identity["version"])
+
+    def test_required_components(self):
+        for role in ("runtime", "source", "decky", "installer", "guide"):
+            path = self.path(role)
+            data = path.read_bytes()
+            path.unlink()
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, "missing"):
+                self.build()
+            path.write_bytes(data)
+
+    def test_wrong_origin_or_version(self):
+        p = self.path("runtime").with_name(self.path("runtime").name + ".record.json")
+        original = load(p)
+        for field in ("version", "source_sha"):
+            p.write_bytes(canonical({**original, field: "wrong"}))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "mismatch"):
+                self.build()
+
+    def test_changed_archive(self):
+        self.path("installer").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.build()
+
+    def test_missing_evidence(self):
+        self.evidence.clear()
+        with self.assertRaises(KeyError):
+            self.build()
+
+    def test_duplicate_asset(self):
+        self.row["components"]["installer"] = self.row["components"]["decky"]
+        with self.assertRaisesRegex(ValueError, "duplicate artifact"):
+            self.build()
+
+    def test_unsafe_asset_or_symlink(self):
+        name = self.row["components"]["runtime"]
+        for unsafe in ("/tmp/x", "../escape", "slash/file", "release.sig"):
+            self.row["components"]["runtime"] = unsafe
+            with self.subTest(unsafe=unsafe), self.assertRaisesRegex(ValueError, "unsafe"):
+                self.build()
+        self.row["components"]["runtime"] = name
+        self.path("decky").unlink()
+        self.path("decky").symlink_to(self.path("runtime"))
+        with self.assertRaisesRegex(ValueError, "unsafe"):
+            self.build()
+
+    def test_notes_required(self):
+        del self.editorial["Uninstall"]
+        with self.assertRaisesRegex(ValueError, "incomplete release notes"):
+            self.build()
+
+    def test_second_supported_distribution(self):
+        self.identity = product("0.1.0", "a" * 40, "v0.1.0")
+        self.row["status"] = "supported"
+        self.populate(self.row)
+        extra = copy.deepcopy(self.row)
+        extra["id"] = "synthetic-target"
+        extra["components"] = {k: "synthetic-" + v for k, v in extra["components"].items()}
+        self.catalog["distributions"].append(extra)
+        self.populate(extra)
+        check = self.evidence[extra["id"]]["checks"]
+        job = extra["jobs"][0]
+        for state in ("failure", "skipped", None):
+            if state:
+                check[job]["status"] = state
+            else:
+                del check[job]
+            with self.subTest(state=state), self.assertRaises((KeyError, ValueError)):
+                self.build()
+        self.populate(extra)
+        self.build()
+        self.assertEqual(len(load(self.output / "release.json")["distributions"]), 2)
+
+    def test_removed_or_demoted(self):
+        self.previous = [{"id": "retained-platform", "status": "supported"}]
+        with self.assertRaisesRegex(ValueError, "removed or demoted"):
+            self.build()
+
+    def test_candidate_blocks_stable(self):
+        self.identity = product("0.1.0", "a" * 40, "v0.1.0")
+        with self.assertRaisesRegex(ValueError, "qualified"):
+            self.build()
+
+    def test_offline_verification(self):
+        self.build()
+        original = digest(self.output / "release.json")
+        key = self.root / "private.pem"
+        public = self.root / "public.pem"
+        def openssl(*args):
+            subprocess.run(["openssl", *args], check=True, capture_output=True)
+        openssl("genpkey", "-algorithm", "ED25519", "-out", key)
+        openssl("pkey", "-in", key, "-pubout", "-out", public)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            verify(self.output, public)
+        signature = self.output / "release.sig"
+        openssl("pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", self.output / "release.json", "-out", signature)
+        verify(self.output, public)
+        self.assertIn(self.path("installer").name, (self.output / "release-notes.md").read_text())
+        self.assertEqual(digest(self.output / "release.json"), original)
+        signature.write_bytes(b"x" * 64)
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify(self.output, public)

@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -346,6 +347,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test release contract
+        run: python3 -B -m unittest discover -s packaging/release/tests -v
       - name: Prepare controlled builder and dependency checkouts
         run: |
           docker build --build-arg BUNDLE_PROFILE=steamos-x86_64-headless-v1 \
@@ -356,13 +359,16 @@ jobs:
           git -C "$RUNNER_TEMP/libcec/src/platform" checkout --detach 2748be52ae27e6007ef548b697d4a03ff7de4291
       - name: Build twice, test, audit and compare archives
         run: |
+          tag=
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
           for build in first second; do
             mkdir -p "build/$build"
             docker run --rm --network none -v "$PWD:/mate:ro" \
               -v "$RUNNER_TEMP/libcec:/libcec-upstream:ro" -v "$PWD/build/$build:/out" \
-              -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct)" mate-builder \
+              -e MATE_RELEASE_TAG="$tag" -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct)" mate-builder \
               bash /mate/packaging/linux/debian12/build-bundle.sh
           done
+          diff -qr build/{first,second}/components
           cmp build/{first,second}/SHA256SUMS
           cmp build/{first,second}/bundle/inventory.json
       - name: Verify in a clean runtime userspace
@@ -377,6 +383,8 @@ jobs:
         with:
           name: steamos-x86_64-headless-development
           path: |
+            build/first/components/
+            build/first/product.json
             build/first/*.zst
             build/first/SHA256SUMS
             build/first/abi.*

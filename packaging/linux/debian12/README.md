@@ -12,7 +12,7 @@ docker run --rm --network none -v "$PWD:/mate:ro" \
   bash /mate/packaging/linux/debian12/build-bundle.sh
 ```
 
-Use a clean Mate checkout and a libCEC checkout at the commit in build-bundle.sh with src/platform checked out at the specified p8-platform commit. The steamos-headless CI job includes the exact fetch commands. The common pipeline verifies the patch digest and exported transaction symbol, links against that build, runs CTest and uses the existing Linux/sd-bus composition with GUI disabled. The Dockerfile pins the base image. Package versions resolve at build time. packages.tsv records the actual builder package inventory. Upstream libCEC compilation metadata includes the builder kernel release. Equal hashes across two clean builds in one environment do not establish reproducibility across hosts or future package updates.
+Use a clean Mate checkout and a libCEC checkout at the commit in build-bundle.sh with src/platform checked out at the specified p8-platform commit. The steamos-headless CI job includes the exact fetch commands. The common pipeline verifies the patch digest and exported transaction symbol, links against that build, runs CTest and uses the existing Linux/sd-bus composition with GUI disabled. The Dockerfile pins the base image. The headless profile resolves packages from its pinned snapshot and checks the package lock. packages.tsv records the actual builder package inventory. The headless recipe suppresses the upstream kernel-release stamp. Equal hashes across two clean builds in one environment do not establish reproducibility across hosts or future package updates.
 
 ## Use and verification
 
@@ -38,3 +38,8 @@ The executable is the foreground daemon (also --boot-once). Bundled libexec entr
 ## Corresponding source and publication gate
 
 corresponding-source.tar.zst contains the tracked Mate tree (including installation/build recipes and the exact patch), pinned unmodified libCEC and p8-platform source trees. To reconstruct the dependency input, place the p8-platform tree under libcec/src/platform and apply Mate's third_party/libcec patch to libcec. The build script uses Git checkouts to verify source identities. Neither the build toolchain nor system libraries from the Debian builder are copied into the runtime. Release artifacts include upstream license statements, Debian copyright notices, GPL texts and the Mate license/third-party policy. Both Pulse-Eight trees state GPL-2.0-or-later or a separate commercial license. No commercial permission is assumed. Review the license choice and obligations for the linked combination, attribution and sufficiency of corresponding source before public redistribution. The candidate makes no change to project licensing.
+
+For M17B2 the headless build uses the locked Debian snapshot and exact package
+inventory. The unversioned filenames above remain development build outputs.
+Product assembly consumes the versioned copies and receipts in components/.
+See the [unified release contract](../../release/README.md).

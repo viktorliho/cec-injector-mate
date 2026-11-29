@@ -40,7 +40,12 @@ cmake -S /work/libcec/src/platform -B /work/p8-build -DCMAKE_BUILD_TYPE=Release 
   -DCMAKE_INSTALL_PREFIX=/work/prefix -DBUILD_SHARED_LIBS=ON
 cmake --build /work/p8-build --parallel
 cmake --install /work/p8-build
-PKG_CONFIG_PATH=/work/prefix/lib/pkgconfig cmake -S /work/libcec -B /work/libcec-build \
+libcec_options=()
+if test "$gui" = OFF; then
+  # SetBuildInfo.cmake otherwise embeds the runner's uname -r in the DSO.
+  libcec_options+=(-DUNAME_BIN:FILEPATH=OFF)
+fi
+PKG_CONFIG_PATH=/work/prefix/lib/pkgconfig cmake "${libcec_options[@]}" -S /work/libcec -B /work/libcec-build \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/work/prefix -DBUILD_SHARED_LIBS=ON
 cmake --build /work/libcec-build --parallel
 cmake --install /work/libcec-build

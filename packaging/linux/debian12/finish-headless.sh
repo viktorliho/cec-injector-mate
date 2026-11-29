@@ -10,6 +10,7 @@ libCEC commit: $2
 p8-platform commit: $3
 Patch SHA-256: $4
 Base image: $base
+libCEC build metadata: UNAME_BIN=OFF
 Compiler: $(c++ --version | head -1)
 CMake: $(cmake --version | head -1)
 Build: Release; BUILD_SHARED_LIBS=ON (dependencies); CEC_INJECTOR_MATE_BUILD_LINUX=ON CEC_INJECTOR_MATE_BUILD_LIBCEC=ON CEC_INJECTOR_MATE_BUILD_GUI=OFF BUILD_TESTING=ON
@@ -17,6 +18,13 @@ Source date epoch: $SOURCE_DATE_EPOCH
 Status: development candidate
 META
 dpkg-query -W -f='${binary:Package}\t${Version}\n' | sort > "$bundle/packages.tsv"
+cmp "$bundle/packages.tsv" "$recipe/headless-packages.lock"
+cmp /etc/apt/sources.list.d/debian.sources "$recipe/snapshot.sources"
+tag_args=()
+if test -n "${MATE_RELEASE_TAG:-}"; then tag_args+=("$MATE_RELEASE_TAG"); fi
+python3 /mate/packaging/release/identity.py "${tag_args[@]}" > /out/product.json
+printf 'Product identity: %s\n' "$(cat /out/product.json)" >> "$bundle/MANIFEST.txt"
+printf 'Package sources SHA-256: %s\n' "$(sha256sum "$recipe/snapshot.sources" | cut -d' ' -f1)" >> "$bundle/MANIFEST.txt"
 install -d "$bundle/licenses"
 install -m 644 /mate/LICENSE "$bundle/licenses/Mate-LICENSE"
 install -m 644 /mate/THIRD_PARTY.md /usr/share/common-licenses/GPL-{2,3} "$bundle/licenses/"
@@ -55,3 +63,5 @@ archive /work source corresponding-source.tar.zst
 archive /out bundle cec-injector-mate-steamos-x86_64.tar.zst
 sha256sum cec-injector-mate-steamos-x86_64.tar.zst corresponding-source.tar.zst \
   bundle/inventory.json abi.json abi.txt > SHA256SUMS
+
+python3 -B /mate/packaging/release/release.py stage-headless /out "${tag_args[@]}"

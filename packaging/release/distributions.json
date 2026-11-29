@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "distributions": [
+    {
+      "id": "steamos-x86_64-decky",
+      "platform": "SteamOS",
+      "architecture": "x86_64",
+      "type": "Gaming Mode with Decky",
+      "status": "candidate",
+      "components": {
+        "runtime": "cec-injector-mate-{version}-steamos-x86_64.tar.zst",
+        "source": "cec-injector-mate-{version}-source.tar.zst",
+        "decky": "cec-injector-mate-decky-{version}.zip",
+        "installer": "cec-injector-mate-installer-{version}-steamos-x86_64.tar.zst",
+        "guide": "cec-injector-mate-{version}-steamos-guide.md"
+      },
+      "primary": "installer",
+      "documentation": "guide",
+      "jobs": ["steamos-headless", "decky-build", "installer-integration"],
+      "evidence": ["clean-install-repair-purge", "compatible-component-inventory", "license-clearance"],
+      "stable_evidence": ["m17g-hardware-acceptance"],
+      "requirements": "An accepted SteamOS x86-64 build, Desktop Mode and local administrative authorization. Gaming Mode controls require a supported Decky Loader.",
+      "compatibility": {"device_protocol": 1, "wake_extension": 1, "dbus_interface": "org.cecinjector.Mate1", "configuration_schema": 1}
+    }
+  ]
+}

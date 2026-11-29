@@ -1,0 +1,85 @@
+name: Unified Mate release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a complete, externally signed release from its product tag
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: steamos-x86_64-headless-development
+          path: build/headless
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: product-input-*
+          path: build/producers
+      - name: Collect same-run product components
+        run: |
+          mkdir -p build/inputs
+          cp build/headless/components/* build/inputs/
+          shopt -s nullglob dotglob
+          for file in build/producers/*/*; do
+            test -f "$file" && test ! -L "$file"
+            name=$(basename "$file")
+            test ! -e "build/inputs/$name"
+            cp -- "$file" "build/inputs/$name"
+          done
+      - name: Validate inventory and generate unsigned release for offline review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > build/stable-tags
+          if [[ -s build/stable-tags ]]; then
+            previous=$(sort -V build/stable-tags | tail -1)
+            mkdir build/previous
+            gh release download "$previous" --dir build/previous
+            args+=(--previous build/previous --trusted-key packaging/release/trust/publisher.pem)
+          else
+            args+=(--first-release)
+          fi
+          python3 -B packaging/release/release.py assemble build/inputs build/release "${args[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-product-review
+          path: build/release/
+
+  publish:
+    if: github.ref_type == 'tag' && (github.event_name == 'push' || inputs.publish)
+    needs: assemble
+    runs-on: ubuntu-latest
+    environment: mate-production-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-product-review
+          path: build/release
+      - name: Verify offline publisher authorization and promote complete draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATE_RELEASE_SIGNATURE: ${{ vars.MATE_RELEASE_SIGNATURE }}
+        run: |
+          set -euo pipefail
+          test -s packaging/release/trust/publisher.pem && test -n "$MATE_RELEASE_SIGNATURE"
+          printf '%s' "$MATE_RELEASE_SIGNATURE" | base64 --decode > build/release/release.sig
+          packaging/release/promote.sh build/release
