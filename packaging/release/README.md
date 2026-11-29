@@ -63,3 +63,5 @@ by signed inventory digest and entry-point digest. The extracted kit belongs
 to the person who downloaded it. Removal leaves that download under their control.
 
 See [redistribution clearance](clearance.md) and the [RC signing and M17G1 preflight](rc-preflight.md).
+
+For the first SteamOS RC, follow the [owner approval checklist](first-rc-checklist.md), [exact-artifact license record](owner-clearance.md) and [publisher custody and independent trust procedure](owner-trust.md).
