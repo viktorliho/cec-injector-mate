@@ -1,3 +1,12 @@
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(MATE_RELEASE_TAG "" CACHE STRING "Verified unified product tag (empty for development)")
+set(identity_header "${CMAKE_CURRENT_BINARY_DIR}/mate_build_identity.h")
+# Refresh on incremental builds too: HEAD may change without a CMake reconfigure.
+add_custom_target(mate-build-identity
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/packaging/release/identity.py"
+            --header "${identity_header}" ${MATE_RELEASE_TAG}
+    BYPRODUCTS "${identity_header}"
+    VERBATIM)
 add_library(cec_injector_mate_linux_dbus_frontend
     src/linux_dbus_frontend_service.cpp)
 add_library(CECInjector::MateLinuxDbusFrontend ALIAS
@@ -12,3 +21,5 @@ target_compile_options(cec_injector_mate_linux_dbus_frontend PRIVATE
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FRONTEND_LIBSYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 find_package(Threads REQUIRED)
+add_dependencies(cec_injector_mate_linux_dbus_frontend mate-build-identity)
+target_include_directories(cec_injector_mate_linux_dbus_frontend PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

@@ -1,4 +1,5 @@
 """One product identity for build tools and future UI/API consumers."""
+import argparse
 import json
 from pathlib import Path
 import re
@@ -26,8 +27,15 @@ def product(version, sha, tag=None):
 
 def checkout(tag=None):
     def rev(ref):
-        return subprocess.check_output(["git", "-C", ROOT, "rev-parse", "--verify", ref],
+        return subprocess.check_output(["git", "-c", f"safe.directory={ROOT}", "-C", ROOT, "rev-parse", "--verify", ref],
                                        text=True).strip()
+    # git archive substitutes the originating commit. An extracted source tree
+    # can build a development binary, even inside an unrelated Git checkout.
+    archived_sha = "$Format:%H$"
+    if SHA.fullmatch(archived_sha):
+        if tag:
+            raise ValueError("tagged builds require a verified Git checkout")
+        return product((ROOT / "VERSION").read_text().strip(), archived_sha)
     sha = rev("HEAD")
     identity = product((ROOT / "VERSION").read_text().strip(), sha, tag)
     if tag and rev(f"refs/tags/{tag}^{{commit}}") != sha:
@@ -35,5 +43,24 @@ def checkout(tag=None):
     return identity
 
 
+def write_header(path, identity):
+    # product() constrains every interpolated value to the public identity grammar.
+    lines = ["#pragma once", "namespace mate_build {"]
+    for key in ("version", "source_sha", "channel"):
+        lines.append(f'inline constexpr char {key}[] = "{identity[key]}";')
+    lines.append("}")
+    data = ("\n".join(lines) + "\n").encode("ascii")
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
 if __name__ == "__main__":
-    print(json.dumps(checkout(*sys.argv[1:]), sort_keys=True))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tag", nargs="?")
+    parser.add_argument("--header", type=Path)
+    args = parser.parse_args()
+    identity = checkout(args.tag)
+    if args.header:
+        write_header(args.header, identity)
+    else:
+        print(json.dumps(identity, sort_keys=True))

@@ -86,6 +86,8 @@ struct WakeState {
   bool configured{};
   bool armed{};
   bool reason_available{};
+  bool support_known{};
+  bool state_known{};
 
   bool operator==(const WakeState&) const = default;
 };

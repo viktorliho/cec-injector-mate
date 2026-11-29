@@ -44,6 +44,7 @@ struct FrontendStatus {
   HostPowerState host_power_state{HostPowerState::Running};
   bool edid_available{};
   std::size_t edid_byte_count{};
+  std::size_t discovered_device_count{};
 
   bool operator==(const FrontendStatus&) const = default;
 };

@@ -261,6 +261,10 @@ class Installation(unittest.TestCase):
 
     def test_historical_migration(self):
         old_sha, live, old_config = self.historical_fixture()
+        template = Path(__file__).resolve().parents[4] / "packaging/linux/org.cecinjector.Mate.conf"
+        policy = self.root / "etc/dbus-1/system.d/org.cecinjector.Mate.conf"
+        policy.write_bytes(b"".join(line for line in template.read_bytes().splitlines(True)
+                                    if b'GetVersionInfo' not in line))
         self.put(m.CACHE,"version=2\naddress=2000\ntopology=topology-v1:0123456789abcdef\n")
         r = self.install()
         self.assertEqual(r["previous_release"],"releases/"+old_sha)

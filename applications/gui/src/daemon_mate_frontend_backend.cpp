@@ -53,6 +53,7 @@ QString ActionName(FrontendAction value) {
 FrontendStatus DecodeStatus(const QVariantMap& map) {
   FrontendStatus value;
   value.service_available = map.value("service_available").toBool();
+  value.discovered_device_count = map.value("discovered_device_count").toULongLong();
   value.injector_connected = map.value("injector_connected").toBool();
   const auto id = map.value("device_id").toString();
   if (!id.isEmpty()) value.selected_device = DeviceId(id.toStdString());
@@ -68,7 +69,9 @@ FrontendStatus DecodeStatus(const QVariantMap& map) {
   value.wake = {.supported = map.value("wake_supported").toBool(),
                 .configured = map.value("wake_configured").toBool(),
                 .armed = map.value("wake_armed").toBool(),
-                .reason_available = map.value("wake_reason_available").toBool()};
+                .reason_available = map.value("wake_reason_available").toBool(),
+                .support_known = map.value("wake_support_known").toBool(),
+                .state_known = map.value("wake_state_known").toBool()};
   value.edid_available = map.value("edid_available").toBool();
   value.edid_byte_count = map.value("edid_byte_count").toULongLong();
   return value;

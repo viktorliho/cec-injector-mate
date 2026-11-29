@@ -326,6 +326,20 @@ chmod 0644 "${root}/etc/udev/rules.d/80-cec-injector-mate-device.rules" \
 install -m 0644 "$source_dir/org.cecinjector.Mate.conf" \
   "${root}/etc/dbus-1/system.d/org.cecinjector.Mate.conf"
 
+# Only the configured desktop account gets the extra routing rule. The daemon
+# verifies the sender credentials, active local login and Loader system unit.
+if test -n "$desktop_user"; then
+  policy="${root}/etc/dbus-1/system.d/org.cecinjector.Mate.conf"
+  sed '/^<\/busconfig>$/d' "$source_dir/org.cecinjector.Mate.conf" > "$policy"
+  cat >> "$policy" <<EOF
+  <policy user="$desktop_user">
+    <allow send_destination="org.cecinjector.Mate" send_interface="org.cecinjector.Mate1" send_member="SetConfiguration"/>
+    <allow send_destination="org.cecinjector.Mate" send_interface="org.cecinjector.Mate1" send_member="RequestAction"/>
+  </policy>
+</busconfig>
+EOF
+fi
+
 desktop_home=${CEC_MATE_DESKTOP_HOME:-${desktop_home:-}}
 if "$gui" && test -n "$desktop_home"; then
   install -d -m 0755 "$desktop_home/.local/share/applications"

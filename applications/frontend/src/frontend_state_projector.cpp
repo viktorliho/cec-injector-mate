@@ -4,6 +4,7 @@ namespace cec_injector::mate::frontend {
 
 FrontendStatus FrontendStateProjector::status(const MateServiceSnapshot& source) {
   FrontendStatus result;
+  result.discovered_device_count = source.device_count;
   result.service_available = source.running;
   result.injector_connected = source.session_state == SessionState::Connected;
   result.selected_device = source.selected_device;

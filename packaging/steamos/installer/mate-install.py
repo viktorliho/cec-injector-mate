@@ -560,6 +560,10 @@ class Transaction:
                 continue
             if migration:
                 candidate = rooted(stage, item)
+                # The pre-handshake Mate1 policy is a known historical installation asset.
+                if (str(item) == "/etc/dbus-1/system.d/org.cecinjector.Mate.conf"
+                        and digest(p) == "ce06ffe637ed57c604dab3bf8dc0c88fe599be3597d3be1746568ca0cba208ba"):
+                    continue
                 require(candidate.is_file() and candidate.read_bytes() == p.read_bytes(),
                         f"Unrecognized historical integration: {p}")
             else:

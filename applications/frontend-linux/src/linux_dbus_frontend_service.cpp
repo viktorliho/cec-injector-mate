@@ -1,6 +1,15 @@
 #include "cec_injector/mate/frontend_linux/linux_dbus_frontend_service.h"
 
+#include "mate_build_identity.h"
+#include "desktop_authorization.h"
+
 #include <grp.h>
+#include <pwd.h>
+#include <systemd/sd-login.h>
+#include <sys/stat.h>
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
 #include <systemd/sd-bus.h>
 #include <sys/eventfd.h>
 #include <poll.h>
@@ -14,6 +23,64 @@
 
 namespace cec_injector::mate::frontend_linux {
 namespace {
+
+using LoginString = std::unique_ptr<char, decltype(&std::free)>;
+
+bool HasLocalDisplay(uid_t uid) {
+  char* display = nullptr;
+  if (sd_uid_get_display(uid, &display) < 0) return false;
+  LoginString session(display, std::free);
+  char* type = nullptr;
+  if (sd_session_is_active(display) != 1 || sd_session_is_remote(display) != 0 ||
+      sd_session_get_type(display, &type) < 0) return false;
+  LoginString kind(type, std::free);
+  char* seat = nullptr;
+  if (sd_session_get_seat(display, &seat) < 0) return false;
+  LoginString seat_name(seat, std::free);
+  return *seat && (std::strcmp(type, "wayland") == 0 || std::strcmp(type, "x11") == 0);
+}
+
+bool RootControlled(const char* path, bool directory) {
+  struct stat st{};
+  return lstat(path, &st) == 0 && st.st_uid == 0 && !(st.st_mode & 0022) &&
+         (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode));
+}
+
+bool InstalledDesktopCaller(uid_t uid, pid_t pid, gid_t wheel_gid) {
+  // The canonical installer creates root-controlled ancestors and identity file.
+  constexpr char path[] = "/etc/cec-injector-mate/installation.conf";
+  if (!RootControlled("/etc/cec-injector-mate", true) || !RootControlled(path, false))
+    return false;
+  std::ifstream file(path);
+  std::string line, account;
+  constexpr std::string_view key = "CEC_MATE_DESKTOP_USER=";
+  bool found = false;
+  while (std::getline(file, line)) {
+    if (line.starts_with(key)) {
+      if (found) return false;
+      found = true;
+      account = line.substr(key.size());
+    }
+  }
+  if (!file.eof() || account.empty()) return false;
+  const auto* user = getpwnam(account.c_str());
+  if (!user || uid != user->pw_uid || uid == 0) return false;
+  const uid_t configured_uid = user->pw_uid;
+  const gid_t primary = user->pw_gid;
+  int count = 16;
+  std::vector<gid_t> groups(count);
+  if (getgrouplist(account.c_str(), primary, groups.data(), &count) < 0) {
+    if (count <= 0 || count > 65536) return false;
+    groups.resize(count);
+    if (getgrouplist(account.c_str(), primary, groups.data(), &count) < 0) return false;
+  }
+  groups.resize(count);
+  const bool admin = std::find(groups.begin(), groups.end(), wheel_gid) != groups.end();
+  char* unit = nullptr;
+  if (!admin || sd_pid_get_unit(pid, &unit) < 0) return false;
+  LoginString system_unit(unit, std::free);
+  return desktop_mutation_allowed(uid, configured_uid, admin, HasLocalDisplay(uid), unit);
+}
 
 int BeginMap(sd_bus_message* message) {
   return sd_bus_message_open_container(message, SD_BUS_TYPE_ARRAY, "{sv}");
@@ -59,6 +126,24 @@ int AddU32(sd_bus_message* message, const char* key, std::uint32_t value) {
   if ((result = sd_bus_message_close_container(message)) < 0) return result;
   return sd_bus_message_close_container(message);
 }
+constexpr std::uint32_t kConfigurationSchema = 1;
+constexpr std::uint32_t kApiMajor = 1;
+constexpr std::uint32_t kApiMinor = 1;
+
+int AddFeatures(sd_bus_message* message) {
+  int result = sd_bus_message_open_container(message, SD_BUS_TYPE_DICT_ENTRY, "sv");
+  if (result < 0) return result;
+  if ((result = sd_bus_message_append(message, "s", "features")) < 0 ||
+      (result = sd_bus_message_open_container(message, SD_BUS_TYPE_VARIANT, "as")) < 0 ||
+      (result = sd_bus_message_open_container(message, SD_BUS_TYPE_ARRAY, "s")) < 0) return result;
+  for (const char* feature : {"configuration.cas", "actions.async", "status.discovery", "events.cec"}) {
+    if ((result = sd_bus_message_append(message, "s", feature)) < 0) return result;
+  }
+  if ((result = sd_bus_message_close_container(message)) < 0 ||
+      (result = sd_bus_message_close_container(message)) < 0) return result;
+  return sd_bus_message_close_container(message);
+}
+
 int AddI64(sd_bus_message* message, const char* key, std::int64_t value) {
   int result = sd_bus_message_open_container(message, SD_BUS_TYPE_DICT_ENTRY, "sv");
   if (result < 0) return result;
@@ -114,7 +199,7 @@ int AppendConfiguration(sd_bus_message* message,
   if (result < 0) return result;
   const auto& p = value.configuration.policy;
   if ((result = AddU64(message, "revision", value.revision)) < 0 ||
-      (result = AddU32(message, "schema_version", 1)) < 0 ||
+      (result = AddU32(message, "schema_version", kConfigurationSchema)) < 0 ||
       (result = AddBool(message, "power_on_boot", p.power_on_boot)) < 0 ||
       (result = AddBool(message, "power_on_resume", p.power_on_resume)) < 0 ||
       (result = AddBool(message, "standby_on_suspend", p.standby_on_suspend)) < 0 ||
@@ -134,6 +219,7 @@ int AppendStatus(sd_bus_message* message,
   if (result < 0) return result;
   if ((result = AddU32(message, "schema_version", 1)) < 0 ||
       (result = AddBool(message, "service_available", value.service_available)) < 0 ||
+      (result = AddU64(message, "discovered_device_count", value.discovered_device_count)) < 0 ||
       (result = AddBool(message, "injector_connected", value.injector_connected)) < 0 ||
       (result = AddString(message, "device_id", value.selected_device ? value.selected_device->diagnostic_value() : "")) < 0 ||
       (result = AddString(message, "device_name", value.device_display_name)) < 0 ||
@@ -143,6 +229,8 @@ int AppendStatus(sd_bus_message* message,
       (result = AddU32(message, "physical_address", value.physical_address.value_or(0xffff))) < 0 ||
       (result = AddBool(message, "logical_address_available", value.logical_address.has_value())) < 0 ||
       (result = AddU32(message, "logical_address", value.logical_address.value_or(0xff))) < 0 ||
+      (result = AddBool(message, "wake_support_known", value.wake.support_known)) < 0 ||
+      (result = AddBool(message, "wake_state_known", value.wake.state_known)) < 0 ||
       (result = AddBool(message, "wake_supported", value.wake.supported)) < 0 ||
       (result = AddBool(message, "wake_configured", value.wake.configured)) < 0 ||
       (result = AddBool(message, "wake_armed", value.wake.armed)) < 0 ||
@@ -210,6 +298,24 @@ struct LinuxDbusFrontendService::Impl {
       : owner(owner_value), service(service_value), configuration(configuration_value),
         test_allow_mutation(allow), bus_address(std::move(address)) {}
 
+  static int GetVersionInfo(sd_bus_message* message, void* userdata, sd_bus_error*) {
+    auto& self = *static_cast<Impl*>(userdata);
+    sd_bus_message* reply = nullptr;
+    int result = sd_bus_message_new_method_return(message, &reply);
+    if (result >= 0) result = BeginMap(reply);
+    if (result >= 0) result = AddString(reply, "product_version", mate_build::version);
+    if (result >= 0) result = AddString(reply, "source_sha", mate_build::source_sha);
+    if (result >= 0) result = AddString(reply, "build_identity",
+        std::string(mate_build::channel) + ":" + mate_build::version + ":" + mate_build::source_sha);
+    if (result >= 0) result = AddU32(reply, "api_major", kApiMajor);
+    if (result >= 0) result = AddU32(reply, "api_minor", kApiMinor);
+    if (result >= 0) result = AddU32(reply, "configuration_schema", kConfigurationSchema);
+    if (result >= 0) result = AddFeatures(reply);
+    if (result >= 0) result = EndMap(reply);
+    if (result >= 0) result = sd_bus_send(self.bus, reply, nullptr);
+    sd_bus_message_unref(reply);
+    return result;
+  }
   static int GetStatus(sd_bus_message* message, void* userdata, sd_bus_error*) {
     auto& self = *static_cast<Impl*>(userdata);
     sd_bus_message* reply = nullptr;
@@ -241,16 +347,20 @@ struct LinuxDbusFrontendService::Impl {
     return result;
   }
   bool authorized(sd_bus_message* message) const {
-    if (test_allow_mutation) return true;
+    if (test_allow_mutation && !bus_address.empty()) return true;
     sd_bus_creds* creds = nullptr;
-    if (sd_bus_query_sender_creds(message, SD_BUS_CREDS_EUID | SD_BUS_CREDS_SUPPLEMENTARY_GIDS, &creds) < 0) return false;
+    if (sd_bus_query_sender_creds(message, SD_BUS_CREDS_EUID | SD_BUS_CREDS_PID | SD_BUS_CREDS_SUPPLEMENTARY_GIDS, &creds) < 0) return false;
     uid_t uid = static_cast<uid_t>(-1);
     bool allowed = sd_bus_creds_get_euid(creds, &uid) >= 0 && uid == 0;
     if (!allowed) {
       if (const auto* wheel = getgrnam("wheel")) {
         const gid_t* groups = nullptr;
         const int count = sd_bus_creds_get_supplementary_gids(creds, &groups);
-        for (int index = 0; index < count; ++index) allowed |= groups[index] == wheel->gr_gid;
+        const gid_t wheel_gid = wheel->gr_gid;
+        for (int index = 0; index < count; ++index) allowed |= groups[index] == wheel_gid;
+        pid_t pid = 0;
+        if (!allowed && uid != static_cast<uid_t>(-1) && sd_bus_creds_get_pid(creds, &pid) >= 0 && pid > 0)
+          allowed = InstalledDesktopCaller(uid, pid, wheel_gid);
       }
     }
     sd_bus_creds_unref(creds);
@@ -258,7 +368,7 @@ struct LinuxDbusFrontendService::Impl {
   }
   static int SetConfiguration(sd_bus_message* message, void* userdata, sd_bus_error* error) {
     auto& self = *static_cast<Impl*>(userdata);
-    if (!self.authorized(message)) return sd_bus_error_set_const(error, SD_BUS_ERROR_ACCESS_DENIED, "mutation requires root or wheel membership");
+    if (!self.authorized(message)) return sd_bus_error_set_const(error, SD_BUS_ERROR_ACCESS_DENIED, "caller is not authorized for Mate mutations");
     std::uint64_t revision = 0;
     if (sd_bus_message_read(message, "t", &revision) < 0) return sd_bus_error_set_const(error, SD_BUS_ERROR_INVALID_ARGS, "base revision expected");
     MateRuntimeConfiguration requested;
@@ -272,7 +382,7 @@ struct LinuxDbusFrontendService::Impl {
   }
   static int RequestAction(sd_bus_message* message, void* userdata, sd_bus_error* error) {
     auto& self = *static_cast<Impl*>(userdata);
-    if (!self.authorized(message)) return sd_bus_error_set_const(error, SD_BUS_ERROR_ACCESS_DENIED, "mutation requires root or wheel membership");
+    if (!self.authorized(message)) return sd_bus_error_set_const(error, SD_BUS_ERROR_ACCESS_DENIED, "caller is not authorized for Mate mutations");
     const char* name = nullptr;
     if (sd_bus_message_read(message, "s", &name) < 0) return -EINVAL;
     MateManualAction action;
@@ -287,6 +397,7 @@ struct LinuxDbusFrontendService::Impl {
 
   static constexpr sd_bus_vtable kVtable[] = {
       SD_BUS_VTABLE_START(0),
+      SD_BUS_METHOD("GetVersionInfo", "", "a{sv}", GetVersionInfo, SD_BUS_VTABLE_UNPRIVILEGED),
       SD_BUS_METHOD("GetStatus", "", "a{sv}", GetStatus, SD_BUS_VTABLE_UNPRIVILEGED),
       SD_BUS_METHOD("GetCapabilities", "", "a{sv}", GetCapabilities, SD_BUS_VTABLE_UNPRIVILEGED),
       SD_BUS_METHOD("GetConfiguration", "", "a{sv}", GetConfiguration, SD_BUS_VTABLE_UNPRIVILEGED),

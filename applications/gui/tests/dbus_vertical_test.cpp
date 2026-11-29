@@ -2,6 +2,9 @@
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusConnectionInterface>
+#include <QRegularExpression>
+#include "../../frontend-linux/src/desktop_authorization.h"
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QThread>
@@ -35,11 +38,35 @@ template <class Predicate> bool Wait(Predicate predicate, int timeout = 3000) {
   return predicate();
 }
 
+// Reference negotiation against the actual QVariant types received over D-Bus.
+bool Compatible(const QVariantMap& fields) {
+  for (const auto* name : {"api_major", "api_minor", "configuration_schema"})
+    if (fields.value(name).userType() != QMetaType::UInt) return false;
+  for (const auto* name : {"source_sha", "product_version", "build_identity"})
+    if (fields.value(name).userType() != QMetaType::QString ||
+        fields.value(name).toString().isEmpty()) return false;
+  const auto sha = fields.value("source_sha").toString();
+  const auto version = fields.value("product_version").toString();
+  const QRegularExpression sha_pattern("^[0-9a-f]{40}$");
+  const auto channel = version.contains("-dev+") ? "development" :
+                       version.contains("-rc.") ? "candidate" : "stable";
+  if (!sha_pattern.match(sha).hasMatch() ||
+      fields.value("build_identity").toString() != channel + QString(":") + version + ":" + sha)
+    return false;
+  const auto features = fields.value("features");
+  if (features.userType() != QMetaType::QStringList) return false;
+  for (const auto* feature : {"configuration.cas", "actions.async", "events.cec", "status.discovery"})
+    if (!features.toStringList().contains(feature)) return false;
+  return fields.value("api_major").toUInt() == 1 &&
+         fields.value("api_minor").toUInt() >= 1 &&
+         fields.value("configuration_schema").toUInt() == 1;
+}
+
 struct SessionRecord {
   DeviceId id;
   SessionState state{SessionState::Discovered};
   DeviceStateSnapshot snapshot{{true, true}, {{0x1000}, {4}},
-                               {true, false, false, false}};
+                               {true, false, false, false, true, true}};
   DeviceSessionObserver* observer{};
   OperationResult arm_result{OperationResult::Success};
 };
@@ -112,12 +139,15 @@ class Factory final : public DeviceSessionFactory {
 };
 class Host final : public HostPlatform {
  public:
+  bool present{true};
   void set_lifecycle_observer(HostLifecycleObserver*) override {}
   std::vector<DiscoveredDevice> discovered_devices() override {
+    if (!present) return {};
     return {{DeviceId("synthetic-ipc-device"), PlatformDeviceLocator("test"),
              "Synthetic IPC Device"}};
   }
   PhysicalAddressResolution resolve_physical_address() override {
+    if (!present) return {};
     return {PhysicalAddressStatus::Available, 0x1000};
   }
   OperationResult request_system_suspend() override { return OperationResult::Success; }
@@ -136,8 +166,9 @@ class Observer final : public MateFrontendObserver {
     ++statuses;
   }
   void on_frontend_cec_event(const FrontendCecEvent& value) override { event = value; ++events; }
-  void on_frontend_action_completed(FrontendActionRequestId,
-      const FrontendActionResult& value) override { action = value; ++actions; }
+  FrontendActionRequestId completed_id{};
+  void on_frontend_action_completed(FrontendActionRequestId id,
+      const FrontendActionResult& value) override { completed_id = id; action = value; ++actions; }
   void on_frontend_configuration_changed(const FrontendConfigurationSnapshot& value) override { configuration = value; ++configurations; }
   void on_frontend_configuration_completed(FrontendConfigurationRequestId,
       const FrontendConfigurationResult& value) override { config_result = value; ++config_completions; }
@@ -199,6 +230,36 @@ int main(int argc, char** argv) {
         "reconnect emits corrected StatusChanged");
 
   QDBusInterface raw(kMateBusName, kMateObjectPath, kMateInterface, connection);
+  const auto owner = connection.interface()->serviceOwner(kMateBusName).value();
+  QDBusInterface pinned(owner, kMateObjectPath, kMateInterface, connection);
+  const auto info = pinned.call("GetVersionInfo");
+  Check(info.type() == QDBusMessage::ReplyMessage, "version reply");
+  auto fields = qdbus_cast<QVariantMap>(info.arguments().front());
+  fields["future_optional"] = 17;
+  Check(Compatible(fields), "typed compatible version with unknown optional field");
+  for (const auto* key : {"source_sha", "build_identity", "features", "product_version", "api_minor"}) {
+    auto incomplete = fields;
+    incomplete.remove(key);
+    Check(!Compatible(incomplete), "missing required metadata");
+  }
+  for (const auto* key : {"api_major", "configuration_schema", "source_sha", "features"}) {
+    auto invalid = fields;
+    invalid[key] = QStringLiteral("1");
+    Check(!Compatible(invalid), "wrong field type or malformed value");
+  }
+  for (const auto* key : {"api_major", "configuration_schema", "api_minor"}) {
+    auto incompatible = fields;
+    incompatible[key] = uint(0);
+    Check(!Compatible(incompatible), "unsupported version");
+  }
+  auto missing_feature = fields;
+  missing_feature["features"] = QStringList{"actions.async"};
+  Check(!Compatible(missing_feature), "missing required feature");
+  Check(desktop_mutation_allowed(1000,1000,true,true,"plugin_loader.service"), "configured Loader user");
+  Check(!desktop_mutation_allowed(1001,1000,true,true,"plugin_loader.service") &&
+        !desktop_mutation_allowed(1000,1000,false,true,"plugin_loader.service") &&
+        !desktop_mutation_allowed(1000,1000,true,false,"plugin_loader.service") &&
+        !desktop_mutation_allowed(1000,1000,true,true,"unrelated.service"), "restricted Loader grant");
   const auto wake_status_reply = raw.call("GetStatus");
   Check(wake_status_reply.type() == QDBusMessage::ReplyMessage,
         "GetStatus after reconnect");
@@ -261,8 +322,10 @@ int main(int argc, char** argv) {
   const auto loaded = load_runtime_configuration(config_path);
   Check(loaded.ok() && !loaded.configuration.policy.power_on_resume, "configuration persisted");
 
-  Check(backend.request_action(FrontendAction::PowerOnTv) != 0, "manual action accepted");
+  const auto request_id = backend.request_action(FrontendAction::PowerOnTv);
+  Check(request_id != 0, "manual action accepted");
   Check(Wait([&] { return observer.actions == 1; }), "manual action completion");
+  Check(observer.completed_id == request_id && second_observer.actions == 0, "completion correlation");
   Check(observer.action.result == OperationResult::Success, "manual action result");
   Check(Wait([&] { return observer.events > 0; }) &&
             observer.event.direction == CecDirection::Transmitted,
@@ -275,6 +338,15 @@ int main(int argc, char** argv) {
                 .type() == QDBusMessage::ErrorMessage,
         "incomplete configuration rejected");
 
+  auto malformed = qdbus_cast<QVariantMap>(raw.call("GetConfiguration").arguments().front());
+  const auto base = malformed.value("revision");
+  const auto unchanged = raw.call("SetConfiguration", base, malformed);
+  Check(unchanged.type() == QDBusMessage::ReplyMessage &&
+        unchanged.arguments().at(0).toString() == "success" &&
+        unchanged.arguments().at(1) == base, "authoritative no-op revision");
+  malformed["power_on_boot"] = QStringLiteral("true");
+  Check(raw.call("SetConfiguration", base, malformed).errorName() ==
+        "org.freedesktop.DBus.Error.InvalidArgs", "invalid boolean rejected");
   server.stop();
   service.shutdown();
   Check(Wait([&] { return !observer.status.service_available; }), "service loss");
@@ -292,6 +364,8 @@ int main(int argc, char** argv) {
   LinuxDbusFrontendService restarted(service2, controller2, true, address);
   Check(restarted.start() == OperationResult::Success, "D-Bus service restart");
   Check(Wait([&] { return observer.status.service_available; }), "service recovery");
+  Check(connection.interface()->serviceOwner(kMateBusName).value() != owner, "owner changed");
+  Check(pinned.call("GetVersionInfo").type() == QDBusMessage::ErrorMessage, "obsolete owner unreachable");
   Check(backend.configuration().configuration.policy.power_on_resume == false,
         "fresh configuration after recovery");
 
@@ -312,6 +386,32 @@ int main(int argc, char** argv) {
   second_backend.set_observer(nullptr);
   restarted.stop();
   service2.shutdown();
+  Host absent;
+  absent.present = false;
+  MateService empty(absent, factory2, {initial.policy, initial.remote});
+  Check(empty.start() == OperationResult::Success, "absent hardware service");
+  empty.wait_idle();
+  RuntimeConfigurationController empty_controller(empty,
+      std::make_unique<FileRuntimeConfigurationStore>(config_path), reloaded.configuration);
+  LinuxDbusFrontendService restricted(empty, empty_controller, false, address);
+  Check(restricted.start() == OperationResult::Success, "restricted server");
+  QDBusInterface read_only(kMateBusName, kMateObjectPath, kMateInterface, connection);
+  const auto absent_status = qdbus_cast<QVariantMap>(read_only.call("GetStatus").arguments().front());
+  Check(absent_status.value("discovered_device_count").toULongLong() == 0 &&
+        !absent_status.value("wake_support_known").toBool() &&
+        !absent_status.value("injector_connected").toBool() &&
+        !absent_status.value("physical_address_available").toBool() &&
+        !absent_status.value("logical_address_available").toBool() &&
+        absent_status.value("physical_address").toUInt() == 0xffff &&
+        absent_status.value("logical_address").toUInt() == 0xff, "unavailable addresses and Wake");
+  if (qEnvironmentVariableIsSet("MATE_TEST_UNAUTHORIZED")) {
+    Check(read_only.call("SetConfiguration", base, malformed).errorName() ==
+          "org.freedesktop.DBus.Error.AccessDenied", "unauthorized configuration");
+    Check(read_only.call("RequestAction", "power_on_tv").errorName() ==
+          "org.freedesktop.DBus.Error.AccessDenied", "unauthorized action");
+  }
+  restricted.stop();
+  empty.shutdown();
   QDBusConnection::disconnectFromBus("mate-vertical-client");
   QDBusConnection::disconnectFromBus("mate-vertical-second-client");
   QDBusConnection::disconnectFromBus("mate-vertical-gui-client");

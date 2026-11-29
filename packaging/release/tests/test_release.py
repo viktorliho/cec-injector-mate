@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from identity import product
+from identity import product, write_header
 from release import CATALOG, SECTIONS, assemble, canonical, digest, load, record, verify
 
 
@@ -16,6 +16,20 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(product("0.1.0", sha)["version"], "0.1.0-dev+g" + sha)
         for version, channel in (("0.1.0", "stable"), ("0.1.0-rc.1", "candidate")):
             self.assertEqual(product(version, sha, "v" + version)["channel"], channel)
+
+    def test_compiled_identity(self):
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            header = Path(directory) / "identity.h"
+            for version, tag in (("0.1.0", None), ("0.1.0", "v0.1.0"),
+                                 ("0.1.0-rc.1", "v0.1.0-rc.1")):
+                identity = product(version, sha, tag)
+                write_header(header, identity)
+                for key in ("channel", "version", "source_sha"):
+                    self.assertIn(f'{key}[] = "{identity[key]}"', header.read_text())
+        for invalid_sha in ("", "deadbeef"):
+            with self.assertRaises(ValueError):
+                product("0.1.0", invalid_sha)
 
     def test_invalid(self):
         for version in ["01.0.0", "1.0", "1.0.0-rc.01", "1.0.0-rc.0", "v0.1.0", "1.0.0+bad", "1.0.0\n"]:

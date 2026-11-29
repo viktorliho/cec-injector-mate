@@ -55,7 +55,7 @@ nm -D --defined-only /work/prefix/lib/libcec.so.7 \
 PKG_CONFIG_PATH=/work/prefix/lib/pkgconfig cmake -S /mate -B /work/mate-build \
   -DCMAKE_BUILD_TYPE=Release -DCEC_INJECTOR_MATE_BUILD_LINUX=ON \
   -DCEC_INJECTOR_MATE_BUILD_LIBCEC=ON \
-  -DBUILD_TESTING=ON -DCEC_INJECTOR_MATE_BUILD_GUI="$gui"
+  -DMATE_RELEASE_TAG="${MATE_RELEASE_TAG:-}" -DBUILD_TESTING=ON -DCEC_INJECTOR_MATE_BUILD_GUI="$gui"
 cmake --build /work/mate-build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 LD_LIBRARY_PATH=/work/prefix/lib ctest --test-dir /work/mate-build --output-on-failure
 install -m 0755 /work/mate-build/cec-injector-mate /out/bundle/bin/
