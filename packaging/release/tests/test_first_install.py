@@ -130,6 +130,8 @@ class Bootstrap(unittest.TestCase):
         argv.extend([str(launcher), "--verify-only"])
         result = subprocess.run(argv, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+        argv[-2] = launcher.as_uri()
+        self.assertEqual(subprocess.run(argv,capture_output=True).returncode, 0)
         launcher.write_bytes(data[:-6] + b"AAAA\n")
         self.assertNotEqual(subprocess.run(argv,capture_output=True).returncode, 0)
 

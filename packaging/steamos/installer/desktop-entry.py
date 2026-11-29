@@ -1,5 +1,17 @@
 # Appended to the shared verifier by packaging/release/desktop.py.
 import base64
+from urllib.parse import unquote, urlsplit
+
+
+def desktop_path(location):
+    # Desktop Entry %k can expand to a local path or a file URI.
+    if location.startswith("/"):
+        return Path(location)
+    uri = urlsplit(location)
+    require(uri.scheme == "file" and uri.netloc in ("", "localhost") and
+            uri.path.startswith("/") and not uri.query and not uri.fragment,
+            "Save the installer locally and open it from Desktop Mode")
+    return Path(unquote(uri.path))
 
 
 def open_desktop(path, verify_only):
@@ -30,7 +42,11 @@ def open_desktop(path, verify_only):
 
 
 try:
-    open_desktop(Path(sys.argv[1]), sys.argv[2:] == ["--verify-only"])
+    require(sys.argv[2:] in ([], ["--verify-only"]), "Unknown installer option")
+    verify_only = sys.argv[2:] == ["--verify-only"]
+    open_desktop(desktop_path(sys.argv[1]), verify_only)
+    if not verify_only and sys.stdin.isatty():
+        input("Press Enter to close.")
 except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError) as error:
     print("Installation stopped:", error, file=sys.stderr)
     if sys.stdin.isatty():
