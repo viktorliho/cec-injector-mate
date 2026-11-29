@@ -77,3 +77,5 @@ It does not upload data or inspect unrelated user files.
 
 The pinned Debian 12 build recipe is under `debian12/`. SteamOS atomic-update
 preservation and recovery are described in `../steamos/README.md`.
+
+For the Qt-free SteamOS candidate, see the [headless payload build, verification and prerequisites](debian12/README.md).

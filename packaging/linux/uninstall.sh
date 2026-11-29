@@ -41,7 +41,7 @@ rm -f -- \
   "${root}/etc/polkit-1/rules.d/49-cec-injector-mate-suspend.rules" \
   "${root}/etc/dbus-1/system.d/org.cecinjector.Mate.conf"
 desktop_home=${CEC_MATE_DESKTOP_HOME:-}
-if test -z "$desktop_home" && test -n "$desktop_user"; then
+if test -z "$root" && test -z "$desktop_home" && test -n "$desktop_user"; then
   desktop_home=$(getent passwd "$desktop_user" | cut -d: -f6)
 fi
 if test -n "$desktop_home"; then

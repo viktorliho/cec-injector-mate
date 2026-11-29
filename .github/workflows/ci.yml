@@ -340,3 +340,45 @@ jobs:
         run: |
           DYLD_LIBRARY_PATH="${CEC_PREFIX}/lib" \
             ctest --test-dir build/ci-macos-patched-libcec-gui --output-on-failure
+
+  steamos-headless:
+    name: SteamOS x86-64 development payload
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Prepare controlled builder and dependency checkouts
+        run: |
+          docker build --build-arg BUNDLE_PROFILE=steamos-x86_64-headless-v1 \
+            -t mate-builder packaging/linux/debian12
+          git clone https://github.com/Pulse-Eight/libcec.git "$RUNNER_TEMP/libcec"
+          git -C "$RUNNER_TEMP/libcec" checkout --detach 3519af0715e654c43382423d843ad658f2e01cb4
+          git clone https://github.com/Pulse-Eight/platform.git "$RUNNER_TEMP/libcec/src/platform"
+          git -C "$RUNNER_TEMP/libcec/src/platform" checkout --detach 2748be52ae27e6007ef548b697d4a03ff7de4291
+      - name: Build twice, test, audit and compare archives
+        run: |
+          for build in first second; do
+            mkdir -p "build/$build"
+            docker run --rm --network none -v "$PWD:/mate:ro" \
+              -v "$RUNNER_TEMP/libcec:/libcec-upstream:ro" -v "$PWD/build/$build:/out" \
+              -e SOURCE_DATE_EPOCH="$(git show -s --format=%ct)" mate-builder \
+              bash /mate/packaging/linux/debian12/build-bundle.sh
+          done
+          cmp build/{first,second}/SHA256SUMS
+          cmp build/{first,second}/bundle/inventory.json
+      - name: Verify in a clean runtime userspace
+        run: |
+          docker run --rm -v "$PWD/build/first:/out:ro" -v "$PWD/packaging/linux/tests:/tests:ro" \
+            debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef \
+            sh -ec 'apt-get update && apt-get install -y --no-install-recommends python3 libdrm2 libudev1 libsystemd0
+              python3 -I /out/bundle/installation/linux/headless-payload.py verify /out/bundle
+              /out/bundle/bin/cec-injector-mate --help
+              bash /tests/headless-installation.sh /out/bundle'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: steamos-x86_64-headless-development
+          path: |
+            build/first/*.zst
+            build/first/SHA256SUMS
+            build/first/abi.*
+            build/first/exported-symbol.txt
+            build/first/bundle/inventory.json

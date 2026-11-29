@@ -21,6 +21,10 @@ desktop_user=$(field CEC_MATE_DESKTOP_USER)
 case "$release" in *[!0-9a-f]*|'') exit 1;; esac
 test "${#release}" -eq 40
 case "$desktop_user" in *[!A-Za-z0-9_-]*) exit 1;; esac
+# Verify embedded helpers before using them to reconstruct integration.
+if test -e "$bundle/inventory.json" || grep -q '^Bundle profile:' "$bundle/MANIFEST.txt"; then
+  python3 -I "$source_dir/headless-payload.py" verify "$bundle"
+fi
 "$source_dir/generate-device-access-rule.sh" "$vendor" "$product" "$serial" >/dev/null
 encoded=$(printf '%s' "$serial" | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')
 test "$device_id" = "linux-usb-serial-v1:$encoded"

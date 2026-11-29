@@ -27,17 +27,32 @@ serial=$4
 test -d "$bundle/bin" && test -x "$bundle/bin/cec-injector-mate" || {
   echo "invalid Mate bundle" >&2; exit 1;
 }
-test -x "$bundle/bin/cec-injector-mate-gui" || {
-  echo "invalid Mate bundle: GUI executable missing" >&2; exit 1;
-}
-test -f "$bundle/share/icons/hicolor/256x256/apps/cec-injector-mate.png" || {
-  echo "invalid Mate bundle: application icon missing" >&2; exit 1;
-}
 test -f "$bundle/MANIFEST.txt" || { echo "bundle manifest is required" >&2; exit 1; }
+profile=$(sed -n 's/^Bundle profile: //p' "$bundle/MANIFEST.txt")
+case "$profile" in
+  steamos-x86_64-headless-v1)
+    gui=false
+    python3 -I "$source_dir/headless-payload.py" verify "$bundle"
+    source_dir=$(CDPATH= cd -- "$bundle/installation/linux" && pwd)
+    ;;
+  '')
+    # Legacy GUI manifests predate named distribution profiles.
+    test ! -e "$bundle/inventory.json" || { echo 'missing inventory profile' >&2; exit 1; }
+    gui=true;;
+  *) echo "unsupported bundle profile: $profile" >&2; exit 1;;
+esac
+if "$gui"; then
+  test -x "$bundle/bin/cec-injector-mate-gui" || {
+    echo "invalid Mate bundle: GUI executable missing" >&2; exit 1;
+  }
+  test -f "$bundle/share/icons/hicolor/256x256/apps/cec-injector-mate.png" || {
+    echo "invalid Mate bundle: application icon missing" >&2; exit 1;
+  }
+fi
 test -z "$root" || test "${root#/}" != "$root" || { echo "CEC_MATE_ROOT must be absolute" >&2; exit 2; }
 if test -z "$root"; then
   test "$(id -u)" -eq 0 || { echo "installation requires root" >&2; exit 1; }
-  for prerequisite in busctl ldd od readelf udevadm systemctl useradd runuser \
+  for prerequisite in busctl od udevadm systemctl useradd runuser \
       journalctl systemd-inhibit sha256sum tar; do
     command -v "$prerequisite" >/dev/null || { echo "missing prerequisite: $prerequisite" >&2; exit 1; }
   done
@@ -45,19 +60,22 @@ if test -z "$root"; then
     echo "legacy linux-hdmi-cec service is active; clean cutover is required first" >&2
     exit 1
   fi
-  # SteamOS supplies the Qt 6 runtime. Fail before changing the installed
-  # release if the GUI or either supported desktop platform is unavailable.
-  ldd "$bundle/bin/cec-injector-mate-gui" | grep -Fq 'not found' && {
-    echo "GUI runtime dependency is missing" >&2; exit 1;
-  }
-  qt_core=$(ldd "$bundle/bin/cec-injector-mate-gui" |
-    sed -n 's|.*libQt6Core\.so\.6 => \([^ ]*\).*|\1|p')
-  test -n "$qt_core" && readelf --version-info "$qt_core" |
-    grep -Fq 'Name: Qt_6.4' || {
-      echo "Qt 6.4-compatible runtime is unavailable" >&2; exit 1;
+  if "$gui"; then
+    command -v ldd >/dev/null && command -v readelf >/dev/null || { echo "missing GUI inspection tools" >&2; exit 1; }
+    # SteamOS supplies the Qt 6 runtime. Fail before changing the installed
+    # release if the GUI or either supported desktop platform is unavailable.
+    ldd "$bundle/bin/cec-injector-mate-gui" | grep -Fq 'not found' && {
+      echo "GUI runtime dependency is missing" >&2; exit 1;
     }
-  CEC_MATE_QT_CHECK_DEPENDENCIES=1 \
-    "$source_dir/check-qt-platforms.sh" "${CEC_MATE_QT_PLUGIN_ROOT:-/usr/lib/qt6/plugins}"
+    qt_core=$(ldd "$bundle/bin/cec-injector-mate-gui" |
+      sed -n 's|.*libQt6Core\.so\.6 => \([^ ]*\).*|\1|p')
+    test -n "$qt_core" && readelf --version-info "$qt_core" |
+      grep -Fq 'Name: Qt_6.4' || {
+        echo "Qt 6.4-compatible runtime is unavailable" >&2; exit 1;
+      }
+    CEC_MATE_QT_CHECK_DEPENDENCIES=1 \
+      "$source_dir/check-qt-platforms.sh" "${CEC_MATE_QT_PLUGIN_ROOT:-/usr/lib/qt6/plugins}"
+  fi
   grep -Fq '<includedir>/etc/dbus-1/system.d</includedir>' \
     /usr/share/dbus-1/system.conf || {
       echo "/etc D-Bus system policy directory is unsupported" >&2; exit 1;
@@ -106,17 +124,23 @@ if $repair_only; then
   cmp "$bundle/MANIFEST.txt" "${root}${release}/MANIFEST.txt" || {
     echo 'repair manifest differs from installed release' >&2; exit 1;
   }
+  if ! "$gui"; then
+    python3 -I "$source_dir/headless-payload.py" verify "${root}${release}"
+    cmp "$bundle/inventory.json" "${root}${release}/inventory.json"
+  fi
 fi
 
 if test -z "$root"; then
-  expected_executable=$(sed -n 's/^Executable SHA-256: //p' "$bundle/MANIFEST.txt")
-  expected_gui=$(sed -n 's/^GUI executable SHA-256: //p' "$bundle/MANIFEST.txt")
-  expected_cec=$(sed -n 's/^libcec.so.7 SHA-256: //p' "$bundle/MANIFEST.txt")
-  expected_p8=$(sed -n 's/^libp8-platform.so.2 SHA-256: //p' "$bundle/MANIFEST.txt")
-  test "$(sha256sum "$bundle/bin/cec-injector-mate" | cut -d' ' -f1)" = "$expected_executable"
-  test "$(sha256sum "$bundle/bin/cec-injector-mate-gui" | cut -d' ' -f1)" = "$expected_gui"
-  test "$(sha256sum "$bundle/lib/libcec.so.7" | cut -d' ' -f1)" = "$expected_cec"
-  test "$(sha256sum "$bundle/lib/libp8-platform.so.2" | cut -d' ' -f1)" = "$expected_p8"
+  if "$gui"; then
+    expected_executable=$(sed -n 's/^Executable SHA-256: //p' "$bundle/MANIFEST.txt")
+    expected_gui=$(sed -n 's/^GUI executable SHA-256: //p' "$bundle/MANIFEST.txt")
+    expected_cec=$(sed -n 's/^libcec.so.7 SHA-256: //p' "$bundle/MANIFEST.txt")
+    expected_p8=$(sed -n 's/^libp8-platform.so.2 SHA-256: //p' "$bundle/MANIFEST.txt")
+    test "$(sha256sum "$bundle/bin/cec-injector-mate" | cut -d' ' -f1)" = "$expected_executable"
+    test "$(sha256sum "$bundle/bin/cec-injector-mate-gui" | cut -d' ' -f1)" = "$expected_gui"
+    test "$(sha256sum "$bundle/lib/libcec.so.7" | cut -d' ' -f1)" = "$expected_cec"
+    test "$(sha256sum "$bundle/lib/libp8-platform.so.2" | cut -d' ' -f1)" = "$expected_p8"
+  fi
   matches=0
   selected_usb=
   for device in /sys/bus/usb/devices/*; do
@@ -210,32 +234,34 @@ if ! $repair_only; then
   rm -rf -- "$stage"
   install -d -m 0755 "$stage"
   cp -a -- "$bundle/." "$stage/"
-  install -d -m 0755 "$stage/libexec" "$stage/installation/linux" \
-    "$stage/installation/steamos"
-  for helper in install.sh uninstall.sh repair-installed.sh runtime-config-file.sh \
-      steamos-preservation.sh check-qt-platforms.sh \
-      generate-device-access-rule.sh generate-remote-wake-rule.sh \
-      generate-polkit-rule.sh health-check.sh diagnostics.sh readiness.sh \
-      frontend-health.sh; do
-    install -m 0755 "$source_dir/$helper" "$stage/installation/linux/$helper"
-  done
-  for template in config.conf org.cecinjector.Mate.conf \
-      cec-injector-mate.desktop cec-injector-mate.service.in \
-      cec-injector-mate-boot.service.in; do
-    install -m 0644 "$source_dir/$template" "$stage/installation/linux/$template"
-  done
-  install -m 0644 "$source_dir/../steamos/cec-injector-mate.conf" \
-    "$stage/installation/steamos/cec-injector-mate.conf"
-  install -m 0644 "$source_dir/../steamos/cec-injector-mate-config-only.conf" \
-    "$stage/installation/steamos/cec-injector-mate-config-only.conf"
-  install -m 0755 "$source_dir/health-check.sh" "$stage/libexec/health-check"
-  install -m 0755 "$source_dir/diagnostics.sh" "$stage/libexec/diagnostics"
-  install -m 0755 "$source_dir/readiness.sh" "$stage/libexec/readiness"
-  install -m 0755 "$source_dir/frontend-health.sh" "$stage/libexec/frontend-health"
-  find "$stage" -type d -exec chmod 0755 {} +
-  find "$stage" -type f -exec chmod go-w {} +
-  chmod 0755 "$stage/bin/cec-injector-mate"
-  chmod 0755 "$stage/bin/cec-injector-mate-gui"
+  if "$gui"; then
+    install -d -m 0755 "$stage/libexec" "$stage/installation/linux" \
+      "$stage/installation/steamos"
+    for helper in install.sh uninstall.sh repair-installed.sh runtime-config-file.sh \
+        steamos-preservation.sh check-qt-platforms.sh \
+        generate-device-access-rule.sh generate-remote-wake-rule.sh \
+        generate-polkit-rule.sh health-check.sh diagnostics.sh readiness.sh \
+        frontend-health.sh; do
+      install -m 0755 "$source_dir/$helper" "$stage/installation/linux/$helper"
+    done
+    for template in config.conf org.cecinjector.Mate.conf \
+        cec-injector-mate.desktop cec-injector-mate.service.in \
+        cec-injector-mate-boot.service.in; do
+      install -m 0644 "$source_dir/$template" "$stage/installation/linux/$template"
+    done
+    install -m 0644 "$source_dir/../steamos/cec-injector-mate.conf" \
+      "$stage/installation/steamos/cec-injector-mate.conf"
+    install -m 0644 "$source_dir/../steamos/cec-injector-mate-config-only.conf" \
+      "$stage/installation/steamos/cec-injector-mate-config-only.conf"
+    install -m 0755 "$source_dir/health-check.sh" "$stage/libexec/health-check"
+    install -m 0755 "$source_dir/diagnostics.sh" "$stage/libexec/diagnostics"
+    install -m 0755 "$source_dir/readiness.sh" "$stage/libexec/readiness"
+    install -m 0755 "$source_dir/frontend-health.sh" "$stage/libexec/frontend-health"
+    find "$stage" -type d -exec chmod 0755 {} +
+    find "$stage" -type f -exec chmod go-w {} +
+    chmod 0755 "$stage/bin/cec-injector-mate"
+    chmod 0755 "$stage/bin/cec-injector-mate-gui"
+  fi
   if test -z "$root"; then chown -R root:root "$stage"; fi
   rm -rf -- "${root}${release}"
   mv -- "$stage" "${root}${release}"
@@ -290,7 +316,7 @@ install -m 0644 "$source_dir/org.cecinjector.Mate.conf" \
   "${root}/etc/dbus-1/system.d/org.cecinjector.Mate.conf"
 
 desktop_home=${CEC_MATE_DESKTOP_HOME:-${desktop_home:-}}
-if test -n "$desktop_home"; then
+if "$gui" && test -n "$desktop_home"; then
   install -d -m 0755 "$desktop_home/.local/share/applications"
   install -m 0644 "$source_dir/cec-injector-mate.desktop" \
     "$desktop_home/.local/share/applications/cec-injector-mate.desktop"

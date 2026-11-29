@@ -7,6 +7,11 @@ readonly p8_commit=2748be52ae27e6007ef548b697d4a03ff7de4291
 readonly patch_sha=2f7eb96e157735be3ea9a64cb933a61ad48e95887cdf5d3a701a98ee73fc4c2f
 readonly source_epoch=${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH is required}
 
+case ${BUNDLE_PROFILE:-gui} in
+  gui) gui=ON;;
+  steamos-x86_64-headless-v1) gui=OFF;;
+  *) echo 'unknown bundle profile' >&2; exit 2;;
+esac
 export LC_ALL=C.UTF-8 TZ=UTC ZERO_AR_DATE=1
 umask 022
 git config --global --add safe.directory /mate
@@ -23,7 +28,7 @@ echo "$patch_sha  /mate/third_party/libcec/libcec-7.1.1-project-adapter-v1.patch
 rm -rf /work /out/bundle
 rm -f /out/cec-injector-mate-bundle.tar.zst /out/SHA256SUMS \
   /out/exported-symbol.txt
-mkdir -p /work /out/bundle/bin /out/bundle/lib /out/bundle/share/icons/hicolor
+mkdir -p /work /out/bundle/bin /out/bundle/lib
 git clone --quiet --no-hardlinks /libcec-upstream /work/libcec
 git -C /work/libcec reset --hard "$libcec_commit"
 rm -rf /work/libcec/src/platform
@@ -39,26 +44,29 @@ PKG_CONFIG_PATH=/work/prefix/lib/pkgconfig cmake -S /work/libcec -B /work/libcec
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/work/prefix -DBUILD_SHARED_LIBS=ON
 cmake --build /work/libcec-build --parallel
 cmake --install /work/libcec-build
-nm -D /work/prefix/lib/libcec.so.7 \
+nm -D --defined-only /work/prefix/lib/libcec.so.7 \
   | grep ' cec_project_adapter_transaction_v1$' >/out/exported-symbol.txt
 
 PKG_CONFIG_PATH=/work/prefix/lib/pkgconfig cmake -S /mate -B /work/mate-build \
   -DCMAKE_BUILD_TYPE=Release -DCEC_INJECTOR_MATE_BUILD_LINUX=ON \
   -DCEC_INJECTOR_MATE_BUILD_LIBCEC=ON \
-  -DCEC_INJECTOR_MATE_BUILD_GUI=ON
-cmake --build /work/mate-build --parallel
+  -DBUILD_TESTING=ON -DCEC_INJECTOR_MATE_BUILD_GUI="$gui"
+cmake --build /work/mate-build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 LD_LIBRARY_PATH=/work/prefix/lib ctest --test-dir /work/mate-build --output-on-failure
 install -m 0755 /work/mate-build/cec-injector-mate /out/bundle/bin/
-install -m 0755 /work/mate-build/applications/gui/cec-injector-mate-gui \
-  /out/bundle/bin/
-cp -a /mate/applications/gui/resources/icon/hicolor/. \
-  /out/bundle/share/icons/hicolor/
 install -m 0644 /work/prefix/lib/libcec.so.7 /out/bundle/lib/
 install -m 0644 /work/prefix/lib/libp8-platform.so.2 /out/bundle/lib/
 patchelf --set-rpath '$ORIGIN/../lib' /out/bundle/bin/cec-injector-mate
-patchelf --set-rpath '$ORIGIN/../lib' /out/bundle/bin/cec-injector-mate-gui
 patchelf --set-rpath '$ORIGIN' /out/bundle/lib/libcec.so.7
 
+if test "$gui" = OFF; then
+  /mate/packaging/linux/debian12/finish-headless.sh "$mate_commit" "$libcec_commit" "$p8_commit" "$patch_sha"
+  exit
+fi
+install -m 0755 /work/mate-build/applications/gui/cec-injector-mate-gui /out/bundle/bin/
+mkdir -p /out/bundle/share/icons/hicolor
+cp -a /mate/applications/gui/resources/icon/hicolor/. /out/bundle/share/icons/hicolor/
+patchelf --set-rpath '$ORIGIN/../lib' /out/bundle/bin/cec-injector-mate-gui
 exe_sha=$(sha256sum /out/bundle/bin/cec-injector-mate | cut -d' ' -f1)
 gui_sha=$(sha256sum /out/bundle/bin/cec-injector-mate-gui | cut -d' ' -f1)
 cec_sha=$(sha256sum /out/bundle/lib/libcec.so.7 | cut -d' ' -f1)
