@@ -2,6 +2,7 @@
 
 #include "mate_build_identity.h"
 #include "desktop_authorization.h"
+#include "sender_identity.h"
 
 #include <grp.h>
 #include <pwd.h>
@@ -46,7 +47,7 @@ bool RootControlled(const char* path, bool directory) {
          (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode));
 }
 
-bool InstalledDesktopCaller(uid_t uid, pid_t pid, gid_t wheel_gid) {
+bool InstalledDesktopCaller(uid_t uid, sd_bus_message* message, gid_t wheel_gid) {
   // The canonical installer creates root-controlled ancestors and identity file.
   constexpr char path[] = "/etc/cec-injector-mate/installation.conf";
   if (!RootControlled("/etc/cec-injector-mate", true) || !RootControlled(path, false))
@@ -76,10 +77,8 @@ bool InstalledDesktopCaller(uid_t uid, pid_t pid, gid_t wheel_gid) {
   }
   groups.resize(count);
   const bool admin = std::find(groups.begin(), groups.end(), wheel_gid) != groups.end();
-  char* unit = nullptr;
-  if (!admin || sd_pid_get_unit(pid, &unit) < 0) return false;
-  LoginString system_unit(unit, std::free);
-  return desktop_mutation_allowed(uid, configured_uid, admin, HasLocalDisplay(uid), unit);
+  return eligible_desktop_account(uid, configured_uid, admin, HasLocalDisplay(uid)) &&
+         loader_sender(message, uid);
 }
 
 int BeginMap(sd_bus_message* message) {
@@ -358,9 +357,8 @@ struct LinuxDbusFrontendService::Impl {
         const int count = sd_bus_creds_get_supplementary_gids(creds, &groups);
         const gid_t wheel_gid = wheel->gr_gid;
         for (int index = 0; index < count; ++index) allowed |= groups[index] == wheel_gid;
-        pid_t pid = 0;
-        if (!allowed && uid != static_cast<uid_t>(-1) && sd_bus_creds_get_pid(creds, &pid) >= 0 && pid > 0)
-          allowed = InstalledDesktopCaller(uid, pid, wheel_gid);
+        if (!allowed && uid != static_cast<uid_t>(-1))
+          allowed = InstalledDesktopCaller(uid, message, wheel_gid);
       }
     }
     sd_bus_creds_unref(creds);

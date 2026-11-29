@@ -118,7 +118,27 @@ without that GID additionally needs all of the following:
 - EUID matches the desktop account in the root-controlled installation.conf.
 - Current account membership includes wheel.
 - logind reports an active local seated X11 or Wayland display for the account.
-- systemd identifies the peer PID in the system unit plugin_loader.service.
+- The bus broker returns a matching UnixUserID and a ProcessFD for the incoming
+  message's unique sender name on the same connection. The broker reply owns
+  the descriptor throughout authorization.
+- sd_pidfd_get_unit verifies that descriptor's process belongs to the system
+  unit plugin_loader.service. A final nonblocking poll rejects an exited peer,
+  including an exit during lookup. ProcessID is never used for this decision.
+
+The Debian 12 binary links against libsystemd 252. It decodes the broker's
+a{sv} reply with the existing sd-bus API and resolves sd_pidfd_get_unit by
+name at runtime (introduced in 253). Missing entry point, missing descriptor,
+invalid unit or expired owner denies this grant. The ordinary root/wheel path,
+reads and signal subscriptions are independent of these optional facilities.
+The decision describes the authenticated connection at authorization time.
+A sender can exit after authorization; already accepted requests retain their
+normal queue semantics.
+
+For the first release, enabling writes means trusting all plugins running as
+the enrolled administrator under this Loader unit in an active local session.
+Use this grant only for the two documented Mate operations. Plugin-specific
+consent would require a different trust boundary. The foundation frontend is
+intended to use only read methods; real worker write acceptance is outstanding.
 
 Missing evidence denies the exception. The grant applies to both typed
 mutations and to eligible workers within that unit. It does not identify

@@ -116,7 +116,7 @@ if(BUILD_TESTING)
             mate-macos-frontend-backend-tests)
     endif()
     if(CEC_INJECTOR_MATE_BUILD_LINUX)
-        add_executable(mate-dbus-vertical-tests tests/dbus_vertical_test.cpp)
+        add_executable(mate-dbus-vertical-tests tests/dbus_vertical_test.cpp tests/sender_identity_test.cpp)
         target_link_libraries(mate-dbus-vertical-tests PRIVATE
             cec_injector_mate_gui_support CECInjector::MateService)
         add_test(NAME mate-dbus-vertical

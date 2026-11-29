@@ -8,13 +8,14 @@ add_custom_target(mate-build-identity
     BYPRODUCTS "${identity_header}"
     VERBATIM)
 add_library(cec_injector_mate_linux_dbus_frontend
-    src/linux_dbus_frontend_service.cpp)
+    src/linux_dbus_frontend_service.cpp
+    src/sender_identity.cpp)
 add_library(CECInjector::MateLinuxDbusFrontend ALIAS
     cec_injector_mate_linux_dbus_frontend)
 target_include_directories(cec_injector_mate_linux_dbus_frontend PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(cec_injector_mate_linux_dbus_frontend PUBLIC
-    CECInjector::MateFrontend PkgConfig::FRONTEND_LIBSYSTEMD Threads::Threads)
+    CECInjector::MateFrontend PkgConfig::FRONTEND_LIBSYSTEMD Threads::Threads PRIVATE ${CMAKE_DL_LIBS})
 target_compile_features(cec_injector_mate_linux_dbus_frontend PUBLIC cxx_std_20)
 target_compile_options(cec_injector_mate_linux_dbus_frontend PRIVATE
     -Wall -Wextra -Wpedantic)

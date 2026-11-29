@@ -182,10 +182,13 @@ class Observer final : public MateFrontendObserver {
 };
 }  // namespace
 
+void test_sender_identity(const char* address);
+
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   const auto* address = std::getenv("MATE_TEST_BUS_ADDRESS");
   Check(address, "private bus address");
+  test_sender_identity(address);
   const auto directory = std::filesystem::temp_directory_path() /
       ("mate-dbus-vertical-" + std::to_string(::getpid()));
   std::filesystem::create_directory(directory);
@@ -255,11 +258,10 @@ int main(int argc, char** argv) {
   auto missing_feature = fields;
   missing_feature["features"] = QStringList{"actions.async"};
   Check(!Compatible(missing_feature), "missing required feature");
-  Check(desktop_mutation_allowed(1000,1000,true,true,"plugin_loader.service"), "configured Loader user");
-  Check(!desktop_mutation_allowed(1001,1000,true,true,"plugin_loader.service") &&
-        !desktop_mutation_allowed(1000,1000,false,true,"plugin_loader.service") &&
-        !desktop_mutation_allowed(1000,1000,true,false,"plugin_loader.service") &&
-        !desktop_mutation_allowed(1000,1000,true,true,"unrelated.service"), "restricted Loader grant");
+  Check(eligible_desktop_account(1000,1000,true,true), "configured Loader user");
+  Check(!eligible_desktop_account(1001,1000,true,true) &&
+        !eligible_desktop_account(1000,1000,false,true) &&
+        !eligible_desktop_account(1000,1000,true,false), "restricted Loader grant");
   const auto wake_status_reply = raw.call("GetStatus");
   Check(wake_status_reply.type() == QDBusMessage::ReplyMessage,
         "GetStatus after reconnect");
@@ -409,6 +411,12 @@ int main(int argc, char** argv) {
           "org.freedesktop.DBus.Error.AccessDenied", "unauthorized configuration");
     Check(read_only.call("RequestAction", "power_on_tv").errorName() ==
           "org.freedesktop.DBus.Error.AccessDenied", "unauthorized action");
+  }
+  for (const auto* getter : {"GetVersionInfo", "GetCapabilities", "GetConfiguration"})
+    Check(read_only.call(getter).type() == QDBusMessage::ReplyMessage, "unrestricted read");
+  if (geteuid() == 0 || qEnvironmentVariableIsSet("MATE_TEST_WHEEL")) {
+    Check(read_only.call("RequestAction", "unknown").errorName() ==
+          "org.freedesktop.DBus.Error.InvalidArgs", "administrative sender passes authorization before parsing");
   }
   restricted.stop();
   empty.shutdown();
