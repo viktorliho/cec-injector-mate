@@ -100,7 +100,7 @@ def main():
             entry = zipfile.ZipInfo(name)
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            archive.writestr(entry, data, compress_type=zipfile.ZIP_STORED)
     validate(path, files)
     provenance = {"recipe": "applications/decky/package_plugin.py", "inputs": {
         "pnpm_lock_sha256": digest(HERE / "pnpm-lock.yaml"), "dbus_next_wheel_sha256": WHEEL_SHA,

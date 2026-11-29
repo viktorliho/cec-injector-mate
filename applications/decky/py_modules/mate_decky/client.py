@@ -1,6 +1,6 @@
 """One owned system bus connection, one snapshot worker and one notification slot."""
 import asyncio
-import secrets
+import os
 from contextlib import suppress
 from pathlib import Path
 
@@ -124,7 +124,7 @@ class Client:
         if owner != self.owner:
             self.invalidate()
             self.owner = owner
-            self.context = secrets.token_hex(16)
+            self.context = os.urandom(16).hex()
         state = {"state": "ready", "context": self.context}
         for method, key, decode in (("GetVersionInfo", "version", contract.version),
                                     ("GetStatus", "status", contract.status),

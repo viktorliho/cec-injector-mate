@@ -163,6 +163,8 @@ class Diagnostics(unittest.TestCase):
             path, = docs.iterdir()
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             text = path.read_text()
+            self.assertEqual(export(home,{"state":"missing"})["result"],"exists")
+            self.assertEqual(path.read_text(),text)
             self.assertNotIn("PRIVATE",text)
             self.assertNotIn("secret",text)
             self.assertEqual(json.loads(text)["status"]["session"],"connected")

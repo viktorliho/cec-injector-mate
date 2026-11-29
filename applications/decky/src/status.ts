@@ -1,11 +1,13 @@
 export interface Snapshot {
   state: string;
+  context?: string;
+  action?: {name?:string; result:string};
   sequence?: number;
   reason?: string;
   observed_product?: string;
-  version?: {product: string; api: string};
+  version?: {product: string; api: string; sha:string};
   status?: {available: boolean; connected: boolean; session: string; device: string; wake: string;
-            physical: number | null; logical: number | null};
+            selected?:string; count?:string; wake_configured?:boolean | null; physical: number | null; logical: number | null};
 }
 
 export function rows(snapshot: Snapshot): [string, string][] {

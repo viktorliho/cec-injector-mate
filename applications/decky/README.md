@@ -1,8 +1,10 @@
 # SteamOS Decky frontend
 
 Development candidate for the unified Mate SteamOS distribution. The Quick
-Access panel shows the daemon and Injector state and offers one controller
-action, Refresh. The daemon owns configuration, CEC policy and DeviceSession.
+Access panel opens on Status. Settings edits a temporary policy draft,
+Diagnostics provides confirmed manual actions and a local report, and About
+lists component versions and the official repository. The daemon owns
+configuration, CEC policy and DeviceSession.
 Desktop Mode, plugin unload and Steam frontend restarts require no daemon action.
 
 ## Build and test
@@ -43,12 +45,25 @@ Five eager XML imports in dbus-next are deferred during packaging. Mate uses
 fixed typed messages and never needs the optional XML proxy API. End users
 install no Python modules. The ZIP contains the Decky API and template notices.
 
-The RPC surface consists of get_snapshot, get_version, get_configuration,
-get_capabilities and refresh_status. All are argument-free and read-only.
-The only filesystem probe is the fixed canonical active daemon path when
-the bus reports no owner. This distinguishes a conventional stopped install
-from a missing active runtime; incomplete and noncanonical installs can also
-lack that path. No settings are written to plugin storage.
+Read methods expose status, version, capabilities and configuration. Opening
+Settings calls read_settings for an authoritative revision. apply_settings accepts
+an owner context, a decimal uint64 revision string and exactly seven booleans plus
+the steamos-parity profile. A conflict displays current and draft values. Explicit
+reapply merges only dirty fields into the freshly read complete map. Leaving
+Settings discards the temporary draft. USB wake policy takes effect only with
+supported, authorized hardware.
+
+request_action accepts the current owner context and one of the three Mate1
+action names. TV standby requires a second controller activation. The worker
+allows one in-flight request, buffers up to 16 early completion IDs and matches
+owner, action and signed 64-bit ID. A ten-second completion timeout, lost owner
+or unload yields an unknown outcome. The client never replays a command.
+
+export_diagnostics accepts no arguments. It saves a fixed JSON report (at most
+4 KiB, mode 0600) in the desktop user's Documents directory on explicit request.
+Move the previous report before exporting again. No serial, paths, logs, policy
+values or pairing identity are exported. The existing Linux diagnostics.sh
+collects privileged host data and remains a separate Desktop Mode tool.
 
 The client installs match rules before initial snapshots, resolves the unique
 owner and directs all four reads there. It checks types, build identity,
@@ -63,5 +78,6 @@ the private client connection, which releases its bus match rules.
 The worker must have nonzero EUID. No Loader flags or supplementary wheel group
 are needed for reads. The M17D1.1 mutation grant authenticates a Loader process
 through broker credentials and ProcessFD. Its trust boundary includes eligible
-workers in that unit. Future writes require individually defined typed methods
-and separate acceptance. See the [Mate1 contract](../frontend-linux/README.md).
+workers in that unit. Positive and negative writes from real SteamOS processes,
+controller focus on hardware and physical CEC results await separate approval.
+Product assembly requires decky-live-authorization evidence. See the [Mate1 contract](../frontend-linux/README.md).

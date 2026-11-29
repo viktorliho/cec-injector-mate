@@ -412,7 +412,7 @@ jobs:
             build/first/bundle/inventory.json
 
   decky-build:
-    name: Decky read-only frontend
+    name: Decky Gaming Mode controls
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

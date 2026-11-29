@@ -1,7 +1,6 @@
 """Write one private, bounded status report. Paths never come from RPC."""
 import json
 import os
-import secrets
 
 
 def export(home, snapshot):
@@ -23,12 +22,12 @@ def export(home, snapshot):
         finally:
             os.close(parent)
         try:
-            temp = ".cec-mate-" + secrets.token_hex(12)
+            temp = ".cec-mate-" + os.urandom(12).hex()
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=documents)
             try:
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(data)
-                os.replace(temp, filename, src_dir_fd=documents, dst_dir_fd=documents)
+                os.link(temp, filename, src_dir_fd=documents, dst_dir_fd=documents, follow_symlinks=False)
             finally:
                 try:
                     os.unlink(temp, dir_fd=documents)
@@ -36,6 +35,8 @@ def export(home, snapshot):
                     pass
         finally:
             os.close(documents)
+    except FileExistsError:
+        return {"result": "exists"}
     except OSError:
         return {"result": "unavailable"}
     return {"result": "success"}

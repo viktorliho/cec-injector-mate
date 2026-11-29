@@ -17,7 +17,7 @@
       "primary": "installer",
       "documentation": "guide",
       "jobs": ["steamos-headless", "decky-build", "installer-integration"],
-      "evidence": ["clean-install-repair-purge", "compatible-component-inventory", "license-clearance"],
+      "evidence": ["clean-install-repair-purge", "compatible-component-inventory", "license-clearance", "decky-live-authorization"],
       "stable_evidence": ["m17g-hardware-acceptance"],
       "requirements": "An accepted SteamOS x86-64 build, Desktop Mode and local administrative authorization. Gaming Mode controls require a supported Decky Loader.",
       "compatibility": {"device_protocol": 1, "wake_extension": 1, "dbus_interface": "org.cecinjector.Mate1", "api_major": 1, "minimum_api_minor": 1, "configuration_schema": 1}
